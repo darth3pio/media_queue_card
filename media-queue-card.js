@@ -1042,7 +1042,6 @@ class MediaQueueCard extends HTMLElement {
     const accentMode = this._config.accent_mode || "auto";    
     const colorSetting = this._config.color || this._config.accent_mode || "auto";
     const useAlbumArt = accentMode === "auto" || accentMode === "album";
-    const fallbackAccent = getFallbackAccent(this._hass, stateObj, colorSetting);
 
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
