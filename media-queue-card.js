@@ -1009,6 +1009,17 @@ class MediaQueueCard extends HTMLElement {
     }
   }
 
+  _openMoreInfo() {
+    if (!this._config?.entity) return;
+    this.dispatchEvent(
+      new CustomEvent("hass-more-info", {
+        detail: { entityId: this._config.entity },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
   _render() {
     if (!this._hass || !this._config) return;
     const stateObj = this._hass.states[this._config.entity];
@@ -1077,6 +1088,12 @@ class MediaQueueCard extends HTMLElement {
             align-items: center;
             gap: 14px;
             min-width: 0;
+            cursor: pointer;
+            border-radius: 12px;
+            transition: opacity 0.15s ease;
+          }
+          .np-hero:active {
+            opacity: 0.8;
           }
           .np-art-wrap {
             width: 72px;
@@ -1361,6 +1378,10 @@ class MediaQueueCard extends HTMLElement {
       this._listEl = this.shadowRoot.querySelector(".mq-list");
       this._footerEl = this.shadowRoot.querySelector(".mq-footer");
       this._saveBtn = this.shadowRoot.querySelector(".mq-save");
+
+      this.shadowRoot
+        .querySelector(".np-hero")
+        .addEventListener("click", () => this._openMoreInfo());
 
       this._artEl.addEventListener("error", () => {
         this._artEl.style.display = "none";
