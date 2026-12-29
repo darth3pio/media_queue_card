@@ -6,7 +6,7 @@ A Tile-styled Home Assistant Lovelace card featuring a track-focused Now Playing
 
 | Music Assistant | Feishin (`feishin_ha`) | Generic `media_player` |
 | :---: | :---: | :---: |
-| ![Music Assistant Preview](https://githubusercontent.com) | ![Feishin Preview](https://githubusercontent.com) | ![Generic Media Player Preview](https://githubusercontent.com) |
+| ![Music Assistant Preview](https://github.com/darth3pio/media_queue_card/blob/main/assets/preview1.png) | ![Feishin Preview](https://github.com/darth3pio/media_queue_card/blob/main/assets/preview2.png) | ![Generic Media Player Preview](https://github.com/darth3pio/media_queue_card/blob/main/assets/preview3.png) |
 | Windowed live queue with direct album art, locked active/played tracks, and `mass_queue` drag-and-drop editing. | Full tracklist sync with companion entities, custom rating/playlist/search features, and live queue reordering. | Clean Now Playing hero with embedded Tile controls when the player does not expose a queue. |
 
 ## Features
