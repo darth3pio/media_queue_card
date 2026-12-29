@@ -1038,10 +1038,11 @@ class MediaQueueCard extends HTMLElement {
         (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
     const album = isRadio ? "" : attrs.media_album_name || "";
     const artUrl = attrs.entity_picture || attrs.media_image_url || "";
-    const isDark = Boolean(this._hass?.themes?.darkMode);
-    const accentMode = this._config.accent_mode || "auto";    
+    const isDark = Boolean(this._hass?.themes?.darkMode);  
     const colorSetting = this._config.color || this._config.accent_mode || "auto";
+    const accentMode = this._config.color || this._config.accent_mode || "auto";
     const useAlbumArt = accentMode === "auto" || accentMode === "album";
+    const fallbackAccent = getFallbackAccent(this._hass, stateObj, accentMode);
 
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
