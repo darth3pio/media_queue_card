@@ -1,0 +1,1990 @@
+// Media Queue Card (custom:media-queue-card)
+// Supports Feishin (feishin_ha), Music Assistant, and generic media_player entities.
+
+const isFeishinPlayer = (stateObj) =>
+  Boolean(
+    stateObj &&
+      stateObj.entity_id?.startsWith("media_player.") &&
+      (stateObj.attributes?.app_name === "Feishin" ||
+        "track_loaded" in (stateObj.attributes || {}))
+  );
+
+const isMusicAssistantPlayer = (stateObj) =>
+  Boolean(
+    stateObj &&
+      stateObj.entity_id?.startsWith("media_player.") &&
+      (stateObj.attributes?.app_id === "music_assistant" ||
+        "mass_player_type" in (stateObj.attributes || {}) ||
+        "active_queue" in (stateObj.attributes || {}))
+  );
+
+const findSiblingEntity = (hass, mediaPlayerEntityId, domain, suffix) => {
+  const entitySuffixMap = {
+    "_queue_select": "_queue_track",
+    "_queue_move_source": "_move_track_source",
+    "_queue_move_target": "_move_track_target",
+    "_remove_selected": "_remove_selected_track",
+  };
+  const resolvedSuffix = entitySuffixMap[suffix] || suffix;
+
+  const entities = hass.entities || {};
+  const playerEntry = entities[mediaPlayerEntityId];
+  if (playerEntry?.device_id) {
+    const deviceEntities = Object.values(entities).filter(
+      (e) =>
+        e.device_id === playerEntry.device_id &&
+        e.entity_id.startsWith(`${domain}.`)
+    );
+    const exact = deviceEntities.find((e) =>
+      e.entity_id.endsWith(resolvedSuffix)
+    );
+    if (exact) return exact.entity_id;
+  }
+
+  const base = mediaPlayerEntityId.replace(/^media_player\./, "");
+  return Object.keys(hass.states).find(
+    (id) => id.startsWith(`${domain}.${base}`) && id.endsWith(resolvedSuffix)
+  );
+};
+
+const getPlayerEntityAccent = (hass, stateObj) => {
+  const isDark = Boolean(hass?.themes?.darkMode);
+  return (
+    (isDark
+      ? stateObj?.attributes?.accent_color_dark
+      : stateObj?.attributes?.accent_color_light) || null
+  );
+};
+
+const resolveUiColor = (uiColor) => {
+  if (!uiColor) return null;
+  if (Array.isArray(uiColor) && uiColor.length === 3) {
+    return `rgb(${uiColor[0]}, ${uiColor[1]}, ${uiColor[2]})`;
+  }
+  if (typeof uiColor === "string") {
+    if (uiColor === "primary") return "var(--primary-color)";
+    if (uiColor === "accent") return "var(--accent-color)";
+    return uiColor.startsWith("#") || uiColor.startsWith("rgb")
+      ? uiColor
+      : `var(--${uiColor}-color, var(--primary-color))`;
+  }
+  return null;
+};
+
+const getFallbackAccent = (hass, stateObj, colorConfig = "auto") => {
+  const mode = colorConfig || "auto";
+  const playerAccent = getPlayerEntityAccent(hass, stateObj);
+
+  if (mode === "player") {
+    return playerAccent || "var(--primary-color)";
+  }
+  if (mode === "auto" || mode === "album") {
+    return (mode === "auto" ? playerAccent : null) || "var(--primary-color)";
+  }
+  // Specific ui_color chosen (e.g. "primary", "accent", "red", etc.)
+  return resolveUiColor(mode) || "var(--primary-color)";
+};
+
+const albumAccentCache = new Map();
+
+const extractAlbumAccent = (artUrl, isDark = true) => {
+  if (!artUrl) return Promise.resolve(null);
+  const cacheKey = `${isDark ? "d" : "l"}:${artUrl}`;
+  if (albumAccentCache.has(cacheKey)) {
+    return Promise.resolve(albumAccentCache.get(cacheKey));
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const size = 24;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, size, size);
+        const { data } = ctx.getImageData(0, 0, size, size);
+
+        let bestColor = null;
+        let bestScore = -1;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const a = data[i + 3];
+          if (a < 180) continue;
+
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const delta = max - min;
+          const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+
+          // Skip near-black, near-white, and muddy grey pixels
+          if (lum < 0.14 || lum > 0.88 || delta < 28) continue;
+
+          const sat = max === 0 ? 0 : delta / max;
+          // Prefer rich saturation and balanced brightness for UI controls
+          const lumTarget = isDark ? 0.58 : 0.42;
+          const score = sat * 2.2 - Math.abs(lum - lumTarget);
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestColor = [r, g, b];
+          }
+        }
+
+        if (!bestColor) {
+          albumAccentCache.set(cacheKey, null);
+          resolve(null);
+          return;
+        }
+
+        // Gently boost luminance in dark mode or deepen in light mode for crisp contrast
+        let [r, g, b] = bestColor;
+        const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+        if (isDark && lum < 0.42) {
+          const boost = 0.42 / Math.max(0.1, lum);
+          r = Math.min(255, Math.round(r * boost));
+          g = Math.min(255, Math.round(g * boost));
+          b = Math.min(255, Math.round(b * boost));
+        } else if (!isDark && lum > 0.62) {
+          const scale = 0.52 / lum;
+          r = Math.round(r * scale);
+          g = Math.round(g * scale);
+          b = Math.round(b * scale);
+        }
+
+        const hex = `rgb(${r}, ${g}, ${b})`;
+        albumAccentCache.set(cacheKey, hex);
+        resolve(hex);
+      } catch {
+        albumAccentCache.set(cacheKey, null);
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      albumAccentCache.set(cacheKey, null);
+      resolve(null);
+    };
+    img.src = artUrl;
+  });
+};
+
+let tileHelpersPromise = null;
+const ensureTileFeaturesLoaded = (hass, entityId) => {
+  if (!tileHelpersPromise && window.loadCardHelpers) {
+    tileHelpersPromise = window.loadCardHelpers().then(async (helpers) => {
+      if (helpers?.createCardElement) {
+        const tileEl = await helpers.createCardElement({
+          type: "tile",
+          entity: entityId || "media_player.placeholder",
+          features: [
+            { type: "media-player-playback" },
+            { type: "media-player-volume-slider" },
+          ],
+        });
+        if (tileEl?.constructor?.getConfigElement) {
+          await tileEl.constructor.getConfigElement();
+        }
+        return tileEl;
+      }
+    });
+  }
+  return tileHelpersPromise;
+};
+
+class MediaQueueSeekFeature extends HTMLElement {
+  setConfig(config) { this._config = config; }
+  set hass(hass) { this._hass = hass; this._render(); }
+  set context(context) { this._context = context; this._render(); }
+  set stateObj(stateObj) { this._stateObj = stateObj; this._render(); }
+  static getStubConfig() {
+    return { type: "custom:media-queue-seek-feature" };
+  }
+
+  connectedCallback() {
+    this._timer = setInterval(() => this._tick(), 500);
+  }
+
+  disconnectedCallback() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
+
+  _getStateObj() {
+    const id = this._context?.entity_id || this._stateObj?.entity_id;
+    return id ? this._hass?.states[id] : this._stateObj;
+  }
+
+  _formatTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    const mins = Math.floor(s / 60);
+    const secs = s % 60;
+    return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+  }
+
+  _formatEndTime(pos, duration) {
+    if (!Number.isFinite(duration) || duration <= 0) return "0:00";
+    if (this._showRemaining) {
+      const rem = Math.max(0, Math.ceil(duration - pos));
+      return `-${this._formatTime(rem)}`;
+    }
+    return this._formatTime(duration);
+  }
+
+  _computePosition(stateObj) {
+    const duration = Number(stateObj.attributes?.media_duration || 0);
+    const basePos = Number(stateObj.attributes?.media_position || 0);
+    const updatedAt = stateObj.attributes?.media_position_updated_at;
+
+    if (stateObj.state === "playing" && updatedAt) {
+      const elapsed = (Date.now() - Date.parse(updatedAt)) / 1000;
+      const live = basePos + Math.max(0, elapsed);
+      return duration > 0 ? Math.min(duration, live) : live;
+    }
+    return basePos;
+  }
+
+  _render() {
+    if (!this._hass) return;
+    const stateObj = this._getStateObj();
+    if (!stateObj) return;
+
+    const duration = Number(stateObj.attributes?.media_duration || 0);
+    const hasDuration = duration > 0;
+    const accent = getFallbackAccent(this._hass, stateObj, "player");
+
+    if (!this.shadowRoot) {
+      this._showRemaining = false;
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `
+        <style>
+          :host { display: block; width: 100%; }
+          .seek-pill {
+            display: flex;
+            align-items: center;
+            width: 100%;
+            height: var(--feature-height, 42px);
+            border-radius: var(--feature-border-radius, 12px);
+            background: var(--secondary-background-color);
+            box-sizing: border-box;
+            padding: 0 12px;
+            gap: 10px;
+            position: relative;
+            user-select: none;
+            touch-action: none;
+          }
+          .disabled { opacity: 0.45; pointer-events: none; }
+          .time {
+            font-size: 11px;
+            font-weight: 500;
+            font-variant-numeric: tabular-nums;
+            color: var(--secondary-text-color);
+            flex-shrink: 0;
+            min-width: 36px;
+          }
+          .time.end {
+            text-align: right;
+            cursor: pointer;
+            border-radius: 6px;
+            padding: 4px 2px;
+          }
+          .slider-wrap {
+            position: relative;
+            flex: 1 1 0;
+            min-width: 0;
+            height: 100%;
+            display: flex;
+            align-items: center;
+          }
+          .scrub-tooltip {
+            position: absolute;
+            bottom: calc(100% + 4px);
+            left: 0;
+            transform: translateX(-50%) scale(0.9);
+            background: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+            color: var(--primary-text-color);
+            border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.12));
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+            border-radius: 8px;
+            padding: 3px 8px;
+            font-size: 11px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.12s ease, transform 0.12s ease;
+            z-index: 10;
+          }
+          .scrub-tooltip.visible {
+            opacity: 1;
+            transform: translateX(-50%) scale(1);
+          }
+          input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 6px;
+            border-radius: 3px;
+            background: rgba(var(--rgb-primary-text-color, 150, 150, 150), 0.18);
+            outline: none;
+            cursor: pointer;
+            margin: 0;
+          }
+          input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #ffffff;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+            cursor: pointer;
+          }
+          input[type="range"]::-moz-range-thumb {
+            width: 14px;
+            height: 14px;
+            border: none;
+            border-radius: 50%;
+            background: #ffffff;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+            cursor: pointer;
+          }
+        </style>
+        <div class="seek-pill">
+          <span class="time start">0:00</span>
+          <div class="slider-wrap">
+            <div class="scrub-tooltip">0:00 / 0:00</div>
+            <input type="range" min="0" max="100" step="1" value="0" aria-label="Seek position" />
+          </div>
+          <span class="time end" role="button" tabindex="0" title="Toggle remaining time">0:00</span>
+        </div>
+      `;
+
+      const slider = this.shadowRoot.querySelector("input[type='range']");
+      const tooltip = this.shadowRoot.querySelector(".scrub-tooltip");
+      const startLabel = this.shadowRoot.querySelector(".time.start");
+      const endLabel = this.shadowRoot.querySelector(".time.end");
+
+      endLabel.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._showRemaining = !this._showRemaining;
+        endLabel.textContent = this._formatEndTime(Number(slider.value), Number(slider.max));
+      });
+
+      const showTooltip = (val, max) => {
+        const pct = max > 0 ? Math.min(1, Math.max(0, val / max)) : 0;
+        const thumbRadius = 7;
+        const trackWidth = slider.clientWidth || 100;
+        tooltip.style.left = `${thumbRadius + pct * (trackWidth - thumbRadius * 2)}px`;
+        tooltip.textContent = `${this._formatTime(val)} / ${this._formatTime(max)}`;
+        tooltip.classList.add("visible");
+      };
+
+      slider.addEventListener("click", (e) => e.stopPropagation());
+      slider.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        this._dragging = true;
+        showTooltip(Number(slider.value), Number(slider.max));
+      });
+      slider.addEventListener("input", (e) => {
+        e.stopPropagation();
+        const val = Number(slider.value);
+        const max = Number(slider.max);
+        startLabel.textContent = this._formatTime(val);
+        endLabel.textContent = this._formatEndTime(val, max);
+        this._updateFill(slider, val, max);
+        showTooltip(val, max);
+      });
+      slider.addEventListener("change", (e) => {
+        e.stopPropagation();
+        const targetSec = Number(slider.value);
+        this._dragging = false;
+        tooltip.classList.remove("visible");
+        const targetEntity = this._getStateObj()?.entity_id;
+        if (targetEntity) {
+          this._hass.callService("media_player", "media_seek", {
+            entity_id: targetEntity,
+            seek_position: targetSec,
+          });
+        }
+      });
+      window.addEventListener("pointerup", () => {
+        if (this._dragging) {
+          this._dragging = false;
+          tooltip.classList.remove("visible");
+        }
+      });
+    }
+
+    const pill = this.shadowRoot.querySelector(".seek-pill");
+    const slider = this.shadowRoot.querySelector("input[type='range']");
+    const endLabel = this.shadowRoot.querySelector(".time.end");
+
+    pill.style.setProperty("--mq-fallback-accent", accent);
+    pill.classList.toggle("disabled", !hasDuration);
+
+    if (hasDuration) {
+      slider.max = Math.floor(duration);
+      const pos = this._dragging ? Number(slider.value) : this._computePosition(stateObj);
+      endLabel.textContent = this._formatEndTime(pos, duration);
+      this._tick();
+    } else {
+      slider.max = 100;
+      slider.value = 0;
+      this.shadowRoot.querySelector(".time.start").textContent = "0:00";
+      endLabel.textContent = this._showRemaining ? "-0:00" : "0:00";
+      this._updateFill(slider, 0, 100);
+    }
+  }
+
+  _tick() {
+    if (!this.shadowRoot || !this._hass || this._dragging) return;
+    const stateObj = this._getStateObj();
+    if (!stateObj) return;
+    const duration = Number(stateObj.attributes?.media_duration || 0);
+    if (duration <= 0) return;
+
+    const pos = this._computePosition(stateObj);
+    const slider = this.shadowRoot.querySelector("input[type='range']");
+    slider.value = Math.floor(pos);
+    this.shadowRoot.querySelector(".time.start").textContent = this._formatTime(pos);
+    this.shadowRoot.querySelector(".time.end").textContent = this._formatEndTime(pos, duration);
+    this._updateFill(slider, pos, duration);
+  }
+
+  _updateFill(slider, val, max) {
+    const pct = max > 0 ? Math.min(100, Math.max(0, (val / max) * 100)) : 0;
+    slider.style.background = `linear-gradient(to right, var(--mq-accent, var(--mq-fallback-accent, var(--primary-color))) ${pct}%, rgba(150, 150, 150, 0.22) ${pct}%)`;
+  }
+}
+
+class FeishinQueueProvider {
+  constructor(hass, playerId) {
+    this.hass = hass;
+    this.playerId = playerId;
+    this.supportsQueue = true;
+    this.canEdit = true;
+  }
+
+  _getSensor() {
+    const sensorId = findSiblingEntity(this.hass, this.playerId, "sensor", "_queue");
+    return sensorId ? this.hass.states[sensorId] : null;
+  }
+
+  async fetchQueue() {
+    const sensor = this._getSensor();
+    const currentIndex = Number(sensor?.attributes?.queue_index || 0);
+    const total = Number(sensor?.state || 0);
+    const raw = sensor?.attributes?.items || [];
+
+    const items = raw.map((item, idx) => ({
+      uid: item.unique_id,
+      title: item.title || "Unknown Track",
+      artist: item.artist || "Unknown Artist",
+      art: item.image_url || item.imageUrl || item.art || null,
+      isCurrent: idx + 1 === currentIndex,
+      locked: false,
+      origLabel: `${idx + 1}. ${item.title || "Unknown Track"} — ${item.artist || "Unknown Artist"}`,
+    }));
+
+    return { items, total: total || items.length };
+  }
+
+  async playItem(item) {
+    const queueSelect = findSiblingEntity(this.hass, this.playerId, "select", "_queue_select");
+    if (!queueSelect) return;
+    await this.hass.callService("select", "select_option", {
+      entity_id: queueSelect,
+      option: item.origLabel,
+    });
+  }
+
+  async clearQueue() {
+    const clearBtn = findSiblingEntity(this.hass, this.playerId, "button", "_clear_queue");
+    if (!clearBtn) return;
+    await this.hass.callService("button", "press", { entity_id: clearBtn });
+  }
+
+  async applyEdits(serverItems, targetOrder, removedUids) {
+    const srcSelect = findSiblingEntity(this.hass, this.playerId, "select", "_queue_move_source");
+    const dstSelect = findSiblingEntity(this.hass, this.playerId, "select", "_queue_move_target");
+    const moveBeforeBtn = findSiblingEntity(this.hass, this.playerId, "button", "_move_before_target");
+    const removeBtn = findSiblingEntity(this.hass, this.playerId, "button", "_remove_selected");
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const labelFor = (list, uid) => {
+      const idx = list.findIndex((x) => x.uid === uid);
+      if (idx === -1) return null;
+      const item = list[idx];
+      return `${idx + 1}. ${item.title || "Unknown Track"} — ${item.artist || "Unknown Artist"}`;
+    };
+
+    let working = [...serverItems];
+    let lastError = null;
+
+    if (removedUids?.size > 0) {
+      for (const uid of removedUids) {
+        const currentLabel = labelFor(working, uid);
+        if (currentLabel && srcSelect && removeBtn) {
+          try {
+            await this.hass.callService("select", "select_option", {
+              entity_id: srcSelect,
+              option: currentLabel,
+            });
+            await this.hass.callService("button", "press", { entity_id: removeBtn });
+            working = working.filter((x) => x.uid !== uid);
+            await sleep(150);
+          } catch (err) {
+            lastError = err?.message || "Failed to remove track.";
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < targetOrder.length; i++) {
+      const wantedUid = targetOrder[i].uid;
+      const currentIdx = working.findIndex((x) => x.uid === wantedUid);
+      if (currentIdx === -1 || currentIdx === i) continue;
+
+      if (srcSelect && dstSelect && moveBeforeBtn) {
+        const anchorUid = working[i].uid;
+        const srcLabel = labelFor(working, wantedUid);
+        const dstLabel = labelFor(working, anchorUid);
+        if (!srcLabel || !dstLabel) continue;
+
+        try {
+          await this.hass.callService("select", "select_option", {
+            entity_id: srcSelect,
+            option: srcLabel,
+          });
+          await this.hass.callService("select", "select_option", {
+            entity_id: dstSelect,
+            option: dstLabel,
+          });
+          await this.hass.callService("button", "press", { entity_id: moveBeforeBtn });
+
+          const [moved] = working.splice(currentIdx, 1);
+          working.splice(i, 0, moved);
+          await sleep(450);
+        } catch (err) {
+          lastError = err?.message || "Failed to reorder track.";
+        }
+      }
+    }
+
+    return lastError;
+  }
+}
+
+class MusicAssistantQueueProvider {
+  constructor(hass, playerId) {
+    this.hass = hass;
+    this.playerId = playerId;
+    this.hasMassQueue = Boolean(hass?.services?.mass_queue);
+    this.supportsQueue = true;
+    this.canEdit = this.hasMassQueue;
+  }
+
+  _extractImage(item, media) {
+    const img =
+      item?.image ||
+      media?.image ||
+      media?.album?.image ||
+      media?.album?.discart_image ||
+      media?.metadata?.images?.[0];
+    if (!img) return null;
+    if (typeof img === "string") return img || null;
+    return img.path || img.url || null;
+  }
+
+  _mapCoreMaItem(item, isCurrent = false, queueNumber = null, locked = false) {
+    if (!item) return null;
+    const media = item.media_item || item;
+    const artists = Array.isArray(media.artists)
+      ? media.artists.map((a) => a.name || a).join(", ")
+      : media.artist || item.artist || "";
+    const title =
+      media.name ||
+      (item.name && item.name.includes(" - ")
+        ? item.name.split(" - ").slice(1).join(" - ")
+        : item.name) ||
+      "Unknown Track";
+    const resolvedArtist =
+      artists ||
+      (item.name && item.name.includes(" - ")
+        ? item.name.split(" - ")[0]
+        : "Unknown Artist");
+
+    return {
+      uid: item.queue_item_id || item.uri || title,
+      queueNumber,
+      title,
+      artist: resolvedArtist,
+      art: this._extractImage(item, media),
+      isCurrent,
+      locked,
+    };
+  }
+
+  async _fetchCoreQueue(limit = 0, offset = 0) {
+    const serviceData = limit > 0 ? { limit, offset } : {};
+    const coreRes = await this.hass.callService(
+      "music_assistant",
+      "get_queue",
+      serviceData,
+      { entity_id: this.playerId },
+      false,
+      true
+    );
+    const coreResp = coreRes?.response || coreRes || {};
+    return (
+      coreResp[this.playerId] ||
+      Object.values(coreResp).find((v) => v && typeof v === "object") ||
+      {}
+    );
+  }
+
+  async fetchQueue() {
+    try {
+      const playerState = this.hass?.states[this.playerId];
+      const activePicture = playerState?.attributes?.entity_picture || null;
+
+      const meta = await this._fetchCoreQueue(0, 0);
+      const currentIdx = Number(meta?.current_index ?? 0);
+      const totalCount = typeof meta?.items === "number" ? meta.items : 0;
+      const currentId = meta?.current_item?.queue_item_id || null;
+      const offset = Math.max(0, currentIdx - 2);
+
+      const paged = await this._fetchCoreQueue(12, offset);
+      if (Array.isArray(paged.queue_items) && paged.queue_items.length > 0) {
+        const items = paged.queue_items
+          .map((it, idx) => {
+            const absIdx = offset + idx;
+            const isCurrent = Boolean(
+              currentId && it.queue_item_id === currentId
+            );
+            const isLocked = !(absIdx > currentIdx);
+            const mapped = this._mapCoreMaItem(
+              it,
+              isCurrent,
+              absIdx + 1,
+              isLocked
+            );
+            if (mapped && !mapped.art && isCurrent) {
+              mapped.art = activePicture;
+            }
+            return mapped;
+          })
+          .filter(Boolean);
+
+        return {
+          items,
+          total: totalCount || items.length,
+        };
+      }
+
+      const currentItem = this._mapCoreMaItem(
+        meta.current_item,
+        true,
+        currentIdx + 1,
+        true
+      );
+      if (currentItem && !currentItem.art) {
+        currentItem.art = activePicture;
+      }
+
+      const nextId = meta?.next_item?.queue_item_id || null;
+      const nextItem =
+        nextId && nextId !== currentId
+          ? this._mapCoreMaItem(meta.next_item, false, currentIdx + 2, false)
+          : null;
+
+      const fallbackItems = [currentItem, nextItem].filter(Boolean);
+      return {
+        items: fallbackItems,
+        total: totalCount || fallbackItems.length,
+      };
+    } catch (err) {
+      console.warn("MediaQueueCard: music_assistant.get_queue error:", err);
+      return { items: [], total: 0 };
+    }
+  }
+
+  async playItem(item) {
+    if (this.hasMassQueue && this.hass.services.mass_queue.play_queue_item) {
+      await this.hass.callService(
+        "mass_queue",
+        "play_queue_item",
+        { entity: this.playerId, queue_item_id: item.uid },
+        undefined,
+        false
+      );
+    }
+  }
+
+  async clearQueue() {
+    await this.hass.callService("media_player", "clear_playlist", {
+      entity_id: this.playerId,
+    });
+  }
+
+  async applyEdits(serverItems, targetOrder, removedUids) {
+    if (!this.hasMassQueue) return null;
+    const mqServices = this.hass.services.mass_queue;
+    let working = [...serverItems];
+    let lastError = null;
+
+    if (removedUids?.size > 0 && mqServices.remove_queue_item) {
+      for (const uid of removedUids) {
+        try {
+          await this.hass.callService(
+            "mass_queue",
+            "remove_queue_item",
+            { entity: this.playerId, queue_item_id: uid },
+            undefined,
+            false
+          );
+          working = working.filter((x) => x.uid !== uid);
+        } catch (err) {
+          lastError =
+            err?.message ||
+            "Some tracks cannot be removed (already played, playing, or up next).";
+        }
+      }
+    }
+
+    for (let i = 0; i < targetOrder.length; i++) {
+      const wantedUid = targetOrder[i].uid;
+      let currentIdx = working.findIndex((x) => x.uid === wantedUid);
+      if (currentIdx === -1 || currentIdx === i) continue;
+
+      try {
+        while (currentIdx > i && mqServices.move_queue_item_up) {
+          await this.hass.callService(
+            "mass_queue",
+            "move_queue_item_up",
+            { entity: this.playerId, queue_item_id: wantedUid },
+            undefined,
+            false
+          );
+          const [moved] = working.splice(currentIdx, 1);
+          currentIdx -= 1;
+          working.splice(currentIdx, 0, moved);
+        }
+
+        while (i > currentIdx && mqServices.move_queue_item_down) {
+          await this.hass.callService(
+            "mass_queue",
+            "move_queue_item_down",
+            { entity: this.playerId, queue_item_id: wantedUid },
+            undefined,
+            false
+          );
+          const [moved] = working.splice(currentIdx, 1);
+          currentIdx += 1;
+          working.splice(currentIdx, 0, moved);
+        }
+      } catch (err) {
+        lastError =
+          err?.message ||
+          "Some tracks cannot be moved (already played, playing, or up next).";
+      }
+    }
+
+    return lastError;
+  }
+}
+
+class GenericPlayerProvider {
+  constructor() {
+    this.supportsQueue = false;
+  }
+  async fetchQueue() {
+    return { items: [], total: 0 };
+  }
+}
+
+class MediaQueueCard extends HTMLElement {
+  static getStubConfig(hass) {
+    const players = Object.keys(hass?.states || {}).filter((id) =>
+      id.startsWith("media_player.")
+    );
+    const preferred =
+      players.find((id) => isFeishinPlayer(hass.states[id])) ||
+      players.find((id) => isMusicAssistantPlayer(hass.states[id])) ||
+      players[0] ||
+      "";
+
+    return {
+      type: "custom:media-queue-card",
+      entity: preferred,
+      features: [
+        { type: "media-player-playback" },
+        { type: "media-player-volume-slider" },
+        { type: "custom:media-queue-seek-feature" },
+      ],
+    };
+  }
+
+  static getConfigElement() {
+    return document.createElement("media-queue-card-editor");
+  }
+
+  setConfig(config) {
+    if (!config.entity) {
+      throw new Error("Please define a media_player entity");
+    }
+    this._config = config;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  _createFeatureElement(featureConfig) {
+    const rawType = featureConfig?.type || "";
+    const tag = rawType.startsWith("custom:")
+      ? rawType.slice(7)
+      : `hui-${rawType}-card-feature`;
+
+    const el = document.createElement(tag);
+    if (typeof el.setConfig === "function") {
+      el.setConfig(featureConfig);
+    }
+    return el;
+  }
+
+  _showError(message) {
+    if (!this._errorEl || !message) return;
+    this._errorEl.textContent = message;
+    this._errorEl.style.display = "block";
+    clearTimeout(this._errorTimer);
+    this._errorTimer = setTimeout(() => {
+      if (this._errorEl) this._errorEl.style.display = "none";
+    }, 5000);
+  }
+
+  _getProvider(stateObj) {
+    if (isFeishinPlayer(stateObj)) {
+      return new FeishinQueueProvider(this._hass, stateObj.entity_id);
+    }
+    if (isMusicAssistantPlayer(stateObj)) {
+      return new MusicAssistantQueueProvider(this._hass, stateObj.entity_id);
+    }
+    return new GenericPlayerProvider();
+  }
+
+  async _refreshQueue(stateObj) {
+    const provider = this._getProvider(stateObj);
+    if (!provider.supportsQueue) {
+      this._serverItems = [];
+      this._queueTotal = 0;
+      this._renderList(false);
+      return;
+    }
+
+    const sig = `${stateObj.entity_id}|${stateObj.state}|${stateObj.attributes?.media_title}|${stateObj.attributes?.queue_index}|${stateObj.attributes?.queue_length}`;
+    if (sig === this._lastQueueFetchSig && this._serverItems) return;
+    this._lastQueueFetchSig = sig;
+
+    const { items, total } = await provider.fetchQueue();
+    this._serverItems = items;
+    this._queueTotal = total;
+    this._canEdit = Boolean(provider.canEdit);
+    if (!this._stagedItems) {
+      this._renderList(true);
+    }
+  }
+
+  async _playTrack(item) {
+    const stateObj = this._hass?.states[this._config.entity];
+    if (!stateObj) return;
+    try {
+      await this._getProvider(stateObj).playItem(item);
+      this._lastQueueFetchSig = null;
+      setTimeout(() => this._refreshQueue(stateObj), 300);
+    } catch (err) {
+      this._showError(err?.message || "Unable to play selected track.");
+    }
+  }
+
+  async _clearQueue() {
+    if (!this._confirmClear) {
+      this._confirmClear = true;
+      this._clearBtn.classList.add("confirming");
+      this._clearBtn.innerHTML = `
+        <ha-icon icon="mdi:alert-circle-outline" style="--mdc-icon-size: 16px;"></ha-icon>
+        Confirm?
+      `;
+      clearTimeout(this._confirmTimer);
+      this._confirmTimer = setTimeout(() => this._resetClearBtn(), 3000);
+      return;
+    }
+
+    this._resetClearBtn();
+    const stateObj = this._hass?.states[this._config.entity];
+    if (!stateObj) return;
+    await this._getProvider(stateObj).clearQueue();
+    this._lastQueueFetchSig = null;
+    setTimeout(() => this._refreshQueue(stateObj), 300);
+  }
+
+  _resetClearBtn() {
+    this._confirmClear = false;
+    clearTimeout(this._confirmTimer);
+    if (!this._clearBtn) return;
+    this._clearBtn.classList.remove("confirming");
+    this._clearBtn.innerHTML = `
+      <ha-icon icon="mdi:notification-clear-all" style="--mdc-icon-size: 16px;"></ha-icon>
+      Clear
+    `;
+  }
+
+  _handleItemMoved(ev) {
+    ev.stopPropagation();
+    const { oldIndex, newIndex } = ev.detail;
+    if (oldIndex === newIndex) return;
+
+    const currentList = this._stagedItems || this._serverItems || [];
+    if (currentList[newIndex]?.locked || currentList[oldIndex]?.locked) {
+      this._showError("Already played or active tracks cannot be reordered.");
+      this._lastSignature = null;
+      this._renderList(true);
+      return;
+    }
+
+    if (!this._stagedItems) {
+      this._stagedItems = [...currentList];
+      this._removedUids = new Set();
+    }
+    const [moved] = this._stagedItems.splice(oldIndex, 1);
+    this._stagedItems.splice(newIndex, 0, moved);
+    this._renderList(true);
+  }
+
+  _cancelEdits() {
+    this._stagedItems = null;
+    this._removedUids = null;
+    this._renderList(true);
+  }
+
+  async _saveEdits() {
+    if (!this._stagedItems || this._saving) return;
+    const stateObj = this._hass?.states[this._config.entity];
+    if (!stateObj) return;
+
+    this._saving = true;
+    this._renderList(true);
+
+    let editError = null;
+    try {
+      const provider = this._getProvider(stateObj);
+      editError = await provider.applyEdits(
+        this._serverItems || [],
+        this._stagedItems,
+        this._removedUids
+      );
+    } finally {
+      this._saving = false;
+      this._stagedItems = null;
+      this._removedUids = null;
+      this._lastQueueFetchSig = null;
+      await this._refreshQueue(stateObj);
+      if (editError) {
+        this._showError(editError);
+      }
+    }
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    const stateObj = this._hass.states[this._config.entity];
+    if (!stateObj) return;
+
+    ensureTileFeaturesLoaded(this._hass, this._config.entity)?.then(() => {
+      if (!this._helpersReady) {
+        this._helpersReady = true;
+        this._render();
+      }
+    });
+
+    const attrs = stateObj.attributes || {};
+    const isRadio = Boolean(attrs.radio_active);
+    const isPlaying = stateObj.state === "playing";
+    const isPaused = stateObj.state === "paused";
+    const isLoaded = Boolean(
+      attrs.track_loaded || isRadio || attrs.media_title || isPlaying || isPaused
+    );
+
+    const title = isLoaded
+      ? attrs.media_title || attrs.radio_station || "Unknown Track"
+      : "Nothing Playing";
+    const artist = isRadio
+      ? "Internet Radio"
+      : attrs.media_artist ||
+        (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
+    const album = isRadio ? "" : attrs.media_album_name || "";
+    const artUrl = attrs.entity_picture || attrs.media_image_url || "";
+    const isDark = Boolean(this._hass?.themes?.darkMode);
+    const accentMode = this._config.accent_mode || "auto";
+    const useAlbumArt = accentMode === "auto" || accentMode === "album";
+    const fallbackAccent = getFallbackAccent(this._hass, stateObj, accentMode);
+
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `
+        <style>
+          :host { display: block; }
+          ha-card {
+            position: relative;
+            overflow: hidden;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            --feature-color: var(--mq-accent, var(--primary-color));
+            --control-slider-color: var(--mq-accent, var(--primary-color));
+            --state-media-player-active-color: var(--mq-accent, var(--primary-color));
+            --feature-height: 42px;
+            --feature-border-radius: 12px;
+            --feature-button-spacing: 10px;
+            --ha-card-feature-spacing: 10px;
+            --feature-gap: 12px;
+            background:
+              radial-gradient(
+                circle at top left,
+                color-mix(in srgb, var(--mq-accent, var(--primary-color)) 16%, transparent),
+                transparent 60%
+              ),
+              var(--ha-card-background, var(--card-background-color));
+          }
+          .np-hero {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            min-width: 0;
+          }
+          .np-art-wrap {
+            width: 72px;
+            height: 72px;
+            border-radius: 12px;
+            overflow: hidden;
+            flex-shrink: 0;
+            background: color-mix(in srgb, var(--mq-accent, var(--primary-color)) 16%, var(--secondary-background-color));
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+          }
+          .np-art {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+          }
+          .np-art-fallback {
+            color: var(--mq-accent, var(--primary-color));
+            --mdc-icon-size: 32px;
+          }
+          .np-meta {
+            flex: 1 1 0;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+          }
+          .np-source {
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            color: var(--mq-accent, var(--primary-color));
+          }
+          .np-title {
+            font-size: 16px;
+            font-weight: 600;
+            color: var(--primary-text-color);
+            line-height: 1.25;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .np-artist {
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--secondary-text-color);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .np-album {
+            font-size: 12px;
+            color: var(--disabled-text-color, var(--secondary-text-color));
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .mq-features {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            width: 100%;
+          }
+          .mq-features:empty { display: none; }
+          .mq-section {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding-top: 14px;
+            border-top: 1px solid var(--divider-color);
+          }
+          .mq-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 2px;
+          }
+          .mq-header-title {
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--secondary-text-color);
+          }
+          .mq-clear-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            height: 30px;
+            padding: 0 12px;
+            border: none;
+            border-radius: 9999px;
+            background: transparent;
+            color: var(--error-color, #ef5350);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: background 0.15s ease;
+          }
+          .mq-clear-btn:hover {
+            background: color-mix(in srgb, var(--error-color, #ef5350) 14%, transparent);
+          }
+          .mq-clear-btn.confirming {
+            background: color-mix(in srgb, var(--error-color, #ef5350) 20%, transparent);
+          }
+          .mq-error {
+            font-size: 12px;
+            line-height: 1.35;
+            padding: 8px 12px;
+            border-radius: 10px;
+            color: var(--error-color, #ef5350);
+            background: color-mix(in srgb, var(--error-color, #ef5350) 14%, transparent);
+          }
+          ha-sortable { display: block; min-height: 0; }
+          .mq-list {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            max-height: 260px;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding-right: 2px;
+          }
+          .mq-list::-webkit-scrollbar { width: 5px; }
+          .mq-list::-webkit-scrollbar-track { background: transparent; }
+          .mq-list::-webkit-scrollbar-thumb {
+            background: var(--divider-color, rgba(150, 150, 150, 0.3));
+            border-radius: 9999px;
+          }
+          .mq-empty {
+            text-align: center;
+            padding: 16px 8px;
+            font-size: 13px;
+            color: var(--secondary-text-color);
+          }
+          .mq-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 6px 8px;
+            border-radius: 10px;
+            background: var(--secondary-background-color);
+          }
+          .mq-row.current {
+            background: color-mix(in srgb, var(--mq-accent, var(--primary-color)) 18%, transparent);
+          }
+          .mq-row.locked { opacity: 0.72; }
+          .mq-index {
+            width: 18px;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+            color: var(--secondary-text-color);
+            text-align: right;
+            flex-shrink: 0;
+          }
+          .mq-row.current .mq-index,
+          .mq-row.current .mq-title {
+            color: var(--mq-accent, var(--primary-color));
+            font-weight: 600;
+          }
+          .mq-art {
+            width: 32px;
+            height: 32px;
+            border-radius: 6px;
+            object-fit: cover;
+            flex-shrink: 0;
+          }
+          .mq-meta { flex: 1 1 0; min-width: 0; cursor: pointer; }
+          .mq-title {
+            font-size: 13px;
+            font-weight: 500;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .mq-artist {
+            font-size: 11px;
+            color: var(--secondary-text-color);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .mq-remove, .mq-handle {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            color: var(--secondary-text-color);
+            flex-shrink: 0;
+          }
+          .mq-remove {
+            border: none;
+            background: transparent;
+            padding: 0;
+            cursor: pointer;
+          }
+          .mq-remove:hover { color: var(--error-color, #db4437); }
+          .mq-handle { cursor: grab; touch-action: none; }
+          .mq-footer {
+            display: flex;
+            justify-content: flex-end;
+            align-items: center;
+            gap: 8px;
+            padding-top: 8px;
+            border-top: 1px solid var(--divider-color);
+          }
+          .mq-footer button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 34px;
+            padding: 0 16px;
+            border: none;
+            border-radius: 9999px;
+            font-family: inherit;
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+          }
+          .mq-cancel {
+            background: transparent;
+            color: var(--mq-accent, var(--primary-color));
+          }
+          .mq-save {
+            background: color-mix(in srgb, var(--mq-accent, var(--primary-color)) 18%, transparent);
+            color: var(--mq-accent, var(--primary-color));
+          }
+          .mq-save:disabled { opacity: 0.45; cursor: default; }
+        </style>
+        <ha-card>
+          <div class="np-hero">
+            <div class="np-art-wrap">
+              <img class="np-art" alt="" style="display: none;" />
+              <ha-icon class="np-art-fallback" icon="mdi:music"></ha-icon>
+            </div>
+            <div class="np-meta">
+              <div class="np-source">Idle</div>
+              <div class="np-title">Nothing Playing</div>
+              <div class="np-artist"></div>
+              <div class="np-album"></div>
+            </div>
+          </div>
+          <div class="mq-features"></div>
+          <div class="mq-section">
+            <div class="mq-header">
+              <span class="mq-header-title">Up Next</span>
+              <button class="mq-clear-btn" type="button">
+                <ha-icon icon="mdi:notification-clear-all" style="--mdc-icon-size: 16px;"></ha-icon>
+                Clear
+              </button>
+            </div>
+            <div class="mq-error" style="display: none;"></div>
+            <ha-sortable handle-selector=".mq-handle" rollback>
+              <div class="mq-list"></div>
+            </ha-sortable>
+            <div class="mq-footer" style="display: none;">
+              <button class="mq-cancel" type="button">Cancel</button>
+              <button class="mq-save" type="button">Save</button>
+            </div>
+          </div>
+        </ha-card>
+      `;
+
+      this._cardEl = this.shadowRoot.querySelector("ha-card");
+      this._artEl = this.shadowRoot.querySelector(".np-art");
+      this._fallbackEl = this.shadowRoot.querySelector(".np-art-fallback");
+      this._sourceEl = this.shadowRoot.querySelector(".np-source");
+      this._titleEl = this.shadowRoot.querySelector(".np-title");
+      this._artistEl = this.shadowRoot.querySelector(".np-artist");
+      this._albumEl = this.shadowRoot.querySelector(".np-album");
+      this._featuresEl = this.shadowRoot.querySelector(".mq-features");
+      this._sectionEl = this.shadowRoot.querySelector(".mq-section");
+      this._subEl = this.shadowRoot.querySelector(".mq-header-title");
+      this._clearBtn = this.shadowRoot.querySelector(".mq-clear-btn");
+      this._errorEl = this.shadowRoot.querySelector(".mq-error");
+      this._listEl = this.shadowRoot.querySelector(".mq-list");
+      this._footerEl = this.shadowRoot.querySelector(".mq-footer");
+      this._saveBtn = this.shadowRoot.querySelector(".mq-save");
+
+      this._artEl.addEventListener("error", () => {
+        this._artEl.style.display = "none";
+        this._fallbackEl.style.display = "flex";
+      });
+      this._clearBtn.addEventListener("click", () => this._clearQueue());
+      this.shadowRoot
+        .querySelector("ha-sortable")
+        .addEventListener("item-moved", (e) => this._handleItemMoved(e));
+      this.shadowRoot
+        .querySelector(".mq-cancel")
+        .addEventListener("click", () => this._cancelEdits());
+      this._saveBtn.addEventListener("click", () => this._saveEdits());
+    }
+
+    this._sourceEl.textContent = isRadio
+      ? "Live Radio"
+      : isPlaying
+      ? "Now Playing"
+      : isPaused
+      ? "Paused"
+      : attrs.friendly_name || "Idle";
+    this._titleEl.textContent = title;
+    this._artistEl.textContent = artist;
+    this._albumEl.textContent = album;
+    this._albumEl.style.display = album ? "block" : "none";
+
+    const colorSetting = this._config.color || this._config.accent_mode || "auto";
+    const useAlbumArt = colorSetting === "auto" || colorSetting === "album";
+    const fallbackAccent = getFallbackAccent(this._hass, stateObj, colorSetting);
+
+    if (artUrl && isLoaded) {
+      if (this._lastArt !== artUrl || this._lastColorSetting !== colorSetting) {
+        this._lastArt = artUrl;
+        this._lastColorSetting = colorSetting;
+        this._artEl.src = artUrl;
+        this._extractedAccent = null;
+
+        if (useAlbumArt) {
+          extractAlbumAccent(artUrl, isDark).then((extracted) => {
+            const currentSetting =
+              this._config.color || this._config.accent_mode || "auto";
+            if (
+              this._lastArt === artUrl &&
+              currentSetting === colorSetting &&
+              extracted
+            ) {
+              this._extractedAccent = extracted;
+              this._cardEl.style.setProperty("--mq-accent", extracted);
+              this._syncSeekAccent(extracted);
+            }
+          });
+        }
+      }
+      this._artEl.style.display = "block";
+      this._fallbackEl.style.display = "none";
+    } else {
+      this._lastArt = "";
+      this._extractedAccent = null;
+      this._artEl.style.display = "none";
+      this._fallbackEl.style.display = "flex";
+    }
+
+    const activeAccent =
+      (useAlbumArt ? this._extractedAccent : null) || fallbackAccent;
+    this._cardEl.style.setProperty("--mq-accent", activeAccent);
+
+    const isFeishin = isFeishinPlayer(stateObj);
+    const activeFeatures = (
+      Array.isArray(this._config.features) ? this._config.features : []
+    ).filter((f) => isFeishin || !f?.type?.startsWith("custom:feishin-"));
+
+    const featSig = JSON.stringify({
+      activeFeatures,
+      ready: Boolean(this._helpersReady),
+    });
+    if (this._lastFeatSig !== featSig) {
+      this._lastFeatSig = featSig;
+      this._featuresEl.innerHTML = "";
+      this._featureEls = activeFeatures.map((cfg) => {
+        const el = this._createFeatureElement(cfg);
+        this._featuresEl.appendChild(el);
+        return el;
+      });
+    }
+
+    const context = { entity_id: this._config.entity };
+    (this._featureEls || []).forEach((el) => {
+      el.context = context;
+      el.stateObj = stateObj;
+      el.hass = this._hass;
+    });
+    this._syncSeekAccent(activeAccent);
+
+    this._refreshQueue(stateObj);
+  }
+
+  _syncSeekAccent(color) {
+    (this._featureEls || []).forEach((el) => {
+      if (el.tagName?.toLowerCase() === "media-queue-seek-feature") {
+        el.style.setProperty("--mq-accent", color);
+      }
+    });
+  }
+
+  _renderList(supportsQueue) {
+    if (!this._sectionEl) return;
+    this._sectionEl.style.display = supportsQueue ? "flex" : "none";
+    if (!supportsQueue) return;
+
+    const isEditing = Boolean(this._stagedItems);
+    const items = this._stagedItems || this._serverItems || [];
+    const totalLen = this._queueTotal || items.length;
+    const canEdit = this._canEdit !== false;
+
+    const sectionTitle = this._config.name || "Up Next";
+    this._subEl.textContent =
+      totalLen > 0 ? `${sectionTitle} (${totalLen})` : sectionTitle;
+    this._clearBtn.style.display = items.length > 0 ? "inline-flex" : "none";
+    this._footerEl.style.display = isEditing ? "flex" : "none";
+    this._saveBtn.disabled = Boolean(this._saving);
+    this._saveBtn.textContent = this._saving ? "Saving..." : "Save";
+
+    const signature = JSON.stringify({
+      items,
+      isEditing,
+      saving: this._saving,
+      sectionTitle,
+      canEdit,
+    });
+    if (signature === this._lastSignature) return;
+    this._lastSignature = signature;
+
+    this._listEl.innerHTML = "";
+    if (items.length === 0) {
+      this._listEl.innerHTML = `<div class="mq-empty">Queue is empty</div>`;
+      return;
+    }
+
+    items.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "mq-row";
+      if (!isEditing && item.isCurrent) {
+        row.classList.add("current");
+      } else if (item.locked) {
+        row.classList.add("locked");
+      }
+
+      const rowEditable = canEdit && !item.locked;
+      const editHtml = rowEditable
+        ? `
+          <button class="mq-remove" type="button" title="Remove from queue">
+            <ha-icon icon="mdi:close" style="--mdc-icon-size: 16px;"></ha-icon>
+          </button>
+          <div class="mq-handle" title="Drag to reorder">
+            <ha-icon icon="mdi:drag-horizontal-variant" style="--mdc-icon-size: 20px;"></ha-icon>
+          </div>
+        `
+        : "";
+
+      const artHtml = item.art
+        ? `<img class="mq-art" src="${item.art}" loading="lazy" decoding="async" onerror="this.style.display='none'" alt="" />`
+        : "";
+
+      row.innerHTML = `
+        <span class="mq-index">${item.queueNumber ?? idx + 1}</span>
+        ${artHtml}
+        <div class="mq-meta" title="Play track">
+          <div class="mq-title">${item.title}</div>
+          <div class="mq-artist">${item.artist}</div>
+        </div>
+        ${editHtml}
+      `;
+
+      row.querySelector(".mq-meta").addEventListener("click", () => {
+        if (!isEditing) {
+          this._playTrack(item);
+        }
+      });
+
+      row.querySelector(".mq-remove")?.addEventListener("click", () => {
+        if (!this._stagedItems) {
+          this._stagedItems = [...(this._serverItems || [])];
+          this._removedUids = new Set();
+        }
+        const [removed] = this._stagedItems.splice(idx, 1);
+        if (removed?.uid) {
+          this._removedUids.add(removed.uid);
+        }
+        this._renderList(true);
+      });
+
+      this._listEl.appendChild(row);
+    });
+  }
+}
+
+const AVAILABLE_FEATURES = [
+  { value: "media-player-playback", label: "Playback Controls (Prev / Play / Next)" },
+  { value: "media-player-volume-slider", label: "Volume Slider" },
+  { value: "media-player-volume-buttons", label: "Volume Buttons" },
+  { value: "custom:media-queue-seek-feature", label: "Universal Seek Bar" },
+  { value: "custom:feishin-rating-favorite-feature", label: "Feishin Rating & Favourite" },
+  { value: "custom:feishin-playlist-feature", label: "Feishin Playlist Selector" },
+  { value: "custom:feishin-search-feature", label: "Feishin Search & Queue" },
+];
+
+const COLOR_CHOICES = [
+  { value: "auto", label: "Auto (Album → Player → Theme)", icon: "mdi:auto-fix" },
+  { value: "album", label: "Album Cover", icon: "mdi:album" },
+  { value: "player", label: "Player Accent (e.g. Feishin)", icon: "mdi:palette-outline" },
+  { value: "primary", label: "Home Assistant Theme", dot: "var(--primary-color, #03a9f4)" },
+];
+
+class MediaQueueCardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = { ...config };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._entityForm) this._entityForm.hass = hass;
+    if (this._nameForm) this._nameForm.hass = hass;
+    if (this._addFeatureForm) this._addFeatureForm.hass = hass;
+  }
+
+  _emitConfig(newConfig) {
+    this._config = newConfig;
+    this.dispatchEvent(
+      new CustomEvent("config-changed", {
+        detail: { config: newConfig },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  _getFeatureLabel(type) {
+    return AVAILABLE_FEATURES.find((f) => f.value === type)?.label || type;
+  }
+
+  _renderColorOptions() {
+    const list = this.shadowRoot?.querySelector(".color-menu-list");
+    if (!list) return;
+    const current = this._config?.color || this._config?.accent_mode || "auto";
+
+    list.innerHTML = "";
+    COLOR_CHOICES.forEach((choice) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "color-option";
+      if (choice.value === current) btn.classList.add("selected");
+
+      const swatchHtml = choice.dot
+        ? `<span class="color-dot" style="background: ${choice.dot};"></span>`
+        : `<ha-icon class="color-icon" icon="${choice.icon}"></ha-icon>`;
+
+      btn.innerHTML = `${swatchHtml}<span class="color-label">${choice.label}</span>`;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const next = { ...this._config };
+        delete next.accent_mode;
+        if (choice.value === "auto") {
+          delete next.color;
+        } else {
+          next.color = choice.value;
+        }
+        this._colorMenuOpen = false;
+        this._emitConfig(next);
+        this._render();
+      });
+      list.appendChild(btn);
+    });
+  }
+
+  _render() {
+    if (!this.shadowRoot) {
+      this._colorMenuOpen = false;
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `
+        <style>
+          :host {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+          }
+          ha-expansion-panel {
+            --expansion-panel-summary-padding: 0 16px;
+            --expansion-panel-content-padding: 12px 16px 16px;
+            border-radius: 12px;
+          }
+          .panel-header {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 14px;
+            font-weight: 500;
+            color: var(--primary-text-color);
+          }
+          .panel-header ha-icon {
+            color: var(--secondary-text-color);
+          }
+          .appearance-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+          }
+          .color-trigger {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 10px 14px;
+            border-radius: 8px;
+            border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.16));
+            background: var(--secondary-background-color);
+            color: var(--primary-text-color);
+            font-family: inherit;
+            cursor: pointer;
+            text-align: left;
+            box-sizing: border-box;
+          }
+          .color-trigger:hover {
+            border-color: var(--primary-text-color);
+          }
+          .color-trigger-meta {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+          }
+          .color-trigger-caption {
+            font-size: 11px;
+            color: var(--secondary-text-color);
+          }
+          .color-trigger-value {
+            font-size: 14px;
+            font-weight: 500;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .color-dot {
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            flex-shrink: 0;
+          }
+          .color-icon {
+            width: 20px;
+            height: 20px;
+            color: var(--secondary-text-color);
+            flex-shrink: 0;
+            --mdc-icon-size: 20px;
+          }
+          .color-menu {
+            margin-top: 6px;
+            border-radius: 12px;
+            border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.14));
+            background: var(--card-background-color, #1c1c1c);
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+            overflow: hidden;
+          }
+          .color-menu-list {
+            display: flex;
+            flex-direction: column;
+            padding: 4px 0;
+          }
+          .color-option {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 9px 14px;
+            border: none;
+            background: transparent;
+            color: var(--primary-text-color);
+            font-family: inherit;
+            font-size: 14px;
+            cursor: pointer;
+            text-align: left;
+          }
+          .color-option:hover {
+            background: rgba(150, 150, 150, 0.12);
+          }
+          .color-option.selected {
+            background: color-mix(in srgb, var(--primary-color) 18%, transparent);
+            font-weight: 600;
+          }
+          .feature-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-bottom: 12px;
+          }
+          .feature-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 6px 10px;
+            border-radius: 10px;
+            background: var(--secondary-background-color);
+          }
+          .drag-handle {
+            cursor: grab;
+            color: var(--secondary-text-color);
+            display: flex;
+            align-items: center;
+            touch-action: none;
+          }
+          .feature-name {
+            flex: 1;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--primary-text-color);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .remove-btn {
+            border: none;
+            background: transparent;
+            color: var(--secondary-text-color);
+            cursor: pointer;
+            padding: 4px;
+            display: flex;
+            align-items: center;
+            border-radius: 50%;
+          }
+          .remove-btn:hover {
+            color: var(--error-color, #db4437);
+            background: rgba(219, 68, 55, 0.12);
+          }
+        </style>
+        <ha-expansion-panel outlined>
+          <div slot="header" class="panel-header">
+            <ha-icon icon="mdi:palette"></ha-icon>
+            <span>Appearance</span>
+          </div>
+          <div class="appearance-stack">
+            <div class="name-slot"></div>
+            <div class="color-picker-wrap">
+              <button type="button" class="color-trigger">
+                <span class="trigger-swatch"></span>
+                <div class="color-trigger-meta">
+                  <span class="color-trigger-caption">Colour</span>
+                  <span class="color-trigger-value">Auto (Album → Player → Theme)</span>
+                </div>
+                <ha-icon icon="mdi:menu-down" style="color: var(--secondary-text-color);"></ha-icon>
+              </button>
+              <div class="color-menu" style="display: none;">
+                <div class="color-menu-list"></div>
+              </div>
+            </div>
+          </div>
+        </ha-expansion-panel>
+        <ha-expansion-panel outlined>
+          <div slot="header" class="panel-header">
+            <ha-icon icon="mdi:list-box"></ha-icon>
+            <span>Features</span>
+          </div>
+          <div class="features-slot">
+            <ha-sortable handle-selector=".drag-handle">
+              <div class="feature-list"></div>
+            </ha-sortable>
+            <div class="add-feature-slot"></div>
+          </div>
+        </ha-expansion-panel>
+      `;
+
+      // 1. Top Entity Picker
+      this._entityForm = document.createElement("ha-form");
+      this._entityForm.schema = [
+        {
+          name: "entity",
+          required: true,
+          selector: { entity: { domain: "media_player" } },
+        },
+      ];
+      this._entityForm.computeLabel = () => "Entity";
+      this._entityForm.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        this._emitConfig({ ...this._config, ...ev.detail.value });
+      });
+      this.shadowRoot.insertBefore(
+        this._entityForm,
+        this.shadowRoot.querySelector("ha-expansion-panel")
+      );
+
+      // 2. Queue Section Title Form
+      this._nameForm = document.createElement("ha-form");
+      this._nameForm.schema = [{ name: "name", selector: { text: {} } }];
+      this._nameForm.computeLabel = () => "Queue Section Title (Optional)";
+      this._nameForm.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        const next = { ...this._config, ...ev.detail.value };
+        if (!next.name) delete next.name;
+        this._emitConfig(next);
+      });
+      this.shadowRoot.querySelector(".name-slot").appendChild(this._nameForm);
+
+      // 3. Colour Swatch Dropdown Events
+      const triggerBtn = this.shadowRoot.querySelector(".color-trigger");
+      triggerBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._colorMenuOpen = !this._colorMenuOpen;
+        this._render();
+      });
+
+      // 4. Drag-and-drop reorder listener
+      this.shadowRoot
+        .querySelector("ha-sortable")
+        .addEventListener("item-moved", (ev) => {
+          ev.stopPropagation();
+          const { oldIndex, newIndex } = ev.detail;
+          const features = [...(this._config?.features || [])];
+          const [moved] = features.splice(oldIndex, 1);
+          features.splice(newIndex, 0, moved);
+          this._emitConfig({ ...this._config, features });
+        });
+
+      // 5. "+ Add feature" dropdown
+      this._addFeatureForm = document.createElement("ha-form");
+      this._addFeatureForm.schema = [
+        {
+          name: "add_feature",
+          selector: {
+            select: {
+              mode: "dropdown",
+              options: AVAILABLE_FEATURES,
+            },
+          },
+        },
+      ];
+      this._addFeatureForm.computeLabel = () => "Add feature";
+      this._addFeatureForm.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        const type = ev.detail.value?.add_feature;
+        if (!type) return;
+        const features = [...(this._config?.features || []), { type }];
+        this._addFeatureForm.data = { add_feature: "" };
+        this._emitConfig({ ...this._config, features });
+      });
+      this.shadowRoot.querySelector(".add-feature-slot").appendChild(this._addFeatureForm);
+    }
+
+    if (this._hass) {
+      this._entityForm.hass = this._hass;
+      this._nameForm.hass = this._hass;
+      this._addFeatureForm.hass = this._hass;
+    }
+
+    this._entityForm.data = { entity: this._config?.entity || "" };
+    this._nameForm.data = { name: this._config?.name || "" };
+    this._addFeatureForm.data = { add_feature: "" };
+
+    // Sync colour trigger & menu
+    const currentColor = this._config?.color || this._config?.accent_mode || "auto";
+    const activeChoice =
+      COLOR_CHOICES.find((c) => c.value === currentColor) || COLOR_CHOICES[0];
+    this.shadowRoot.querySelector(".trigger-swatch").innerHTML = activeChoice.dot
+      ? `<span class="color-dot" style="background: ${activeChoice.dot};"></span>`
+      : `<ha-icon class="color-icon" icon="${activeChoice.icon}"></ha-icon>`;
+    this.shadowRoot.querySelector(".color-trigger-value").textContent =
+      activeChoice.label;
+
+    const menuEl = this.shadowRoot.querySelector(".color-menu");
+    menuEl.style.display = this._colorMenuOpen ? "block" : "none";
+    if (this._colorMenuOpen) {
+      this._renderColorOptions();
+    }
+
+    // Render active feature rows
+    const listEl = this.shadowRoot.querySelector(".feature-list");
+    const features = Array.isArray(this._config?.features) ? this._config.features : [];
+    listEl.style.display = features.length ? "flex" : "none";
+    listEl.innerHTML = "";
+
+    features.forEach((feat, idx) => {
+      const row = document.createElement("div");
+      row.className = "feature-row";
+      row.innerHTML = `
+        <div class="drag-handle" title="Drag to reorder">
+          <ha-icon icon="mdi:drag" style="--mdc-icon-size: 20px;"></ha-icon>
+        </div>
+        <span class="feature-name">${this._getFeatureLabel(feat.type)}</span>
+        <button class="remove-btn" type="button" title="Remove feature">
+          <ha-icon icon="mdi:delete-outline" style="--mdc-icon-size: 18px;"></ha-icon>
+        </button>
+      `;
+      row.querySelector(".remove-btn").addEventListener("click", () => {
+        const nextFeatures = features.filter((_, i) => i !== idx);
+        const next = { ...this._config, features: nextFeatures };
+        if (!nextFeatures.length) delete next.features;
+        this._emitConfig(next);
+      });
+      listEl.appendChild(row);
+    });
+  }
+}
+
+if (!customElements.get("media-queue-seek-feature")) {
+  customElements.define("media-queue-seek-feature", MediaQueueSeekFeature);
+}
+if (!customElements.get("media-queue-card")) {
+  customElements.define("media-queue-card", MediaQueueCard);
+}
+if (!customElements.get("media-queue-card-editor")) {
+  customElements.define("media-queue-card-editor", MediaQueueCardEditor);
+}
+
+window.customCardFeatures = window.customCardFeatures || [];
+window.customCardFeatures.push({
+  type: "media-queue-seek-feature",
+  name: "Media Seek Bar",
+  supported: (stateObj) => stateObj?.entity_id?.startsWith("media_player."),
+  isSupported: (hass, context) => context?.entity_id?.startsWith("media_player."),
+  configurable: false,
+});
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: "media-queue-card",
+  name: "Media Queue Card",
+  description: "Tile-styled Now Playing card with embedded features and interactive queue",
+  preview: true,
+});
