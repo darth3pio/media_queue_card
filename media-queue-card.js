@@ -1039,9 +1039,10 @@ class MediaQueueCard extends HTMLElement {
     const album = isRadio ? "" : attrs.media_album_name || "";
     const artUrl = attrs.entity_picture || attrs.media_image_url || "";
     const isDark = Boolean(this._hass?.themes?.darkMode);
-    const accentMode = this._config.accent_mode || "auto";
+    const accentMode = this._config.accent_mode || "auto";    
+    const colorSetting = this._config.color || this._config.accent_mode || "auto";
     const useAlbumArt = accentMode === "auto" || accentMode === "album";
-    const fallbackAccent = getFallbackAccent(this._hass, stateObj, accentMode);
+    const fallbackAccent = getFallbackAccent(this._hass, stateObj, colorSetting);
 
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
@@ -1386,10 +1387,6 @@ class MediaQueueCard extends HTMLElement {
     this._artistEl.textContent = artist;
     this._albumEl.textContent = album;
     this._albumEl.style.display = album ? "block" : "none";
-
-    const colorSetting = this._config.color || this._config.accent_mode || "auto";
-    const useAlbumArt = colorSetting === "auto" || colorSetting === "album";
-    const fallbackAccent = getFallbackAccent(this._hass, stateObj, colorSetting);
 
     if (artUrl && isLoaded) {
       if (this._lastArt !== artUrl || this._lastColorSetting !== colorSetting) {
