@@ -1753,8 +1753,11 @@ class MediaQueueCardEditor extends HTMLElement {
           }
           ha-expansion-panel {
             --expansion-panel-summary-padding: 0 16px;
-            --expansion-panel-content-padding: 12px 16px 16px;
+            --expansion-panel-content-padding: 0;
             border-radius: 12px;
+          }
+          ha-expansion-panel[expanded] {
+            --expansion-panel-content-padding: 12px 16px 16px;
           }
           .panel-header {
             display: flex;
