@@ -1706,8 +1706,7 @@ class MediaQueueCard extends HTMLElement {
           .mq-save:disabled { opacity: 0.45; cursor: default; }
         </style>
         <ha-card>
-          <ha-ripple></ha-ripple>
-          <div class="np-top">
+          <ha-ripple></ha-ripple>          
             <div class="np-hero">
               <div class="np-art-wrap">
                 <img class="np-art" alt="" style="display: none;" />
@@ -1720,8 +1719,6 @@ class MediaQueueCard extends HTMLElement {
                 <div class="np-album"></div>
               </div>
             </div>
-            <div class="mq-inline-slot" style="display: none;"></div>
-          </div>
           <div class="mq-features"></div>
           <div class="mq-section">
             <div class="mq-header">
@@ -1744,8 +1741,6 @@ class MediaQueueCard extends HTMLElement {
       `;
 
       this._cardEl = this.shadowRoot.querySelector("ha-card");
-      this._topEl = this.shadowRoot.querySelector(".np-top");
-      this._inlineSlotEl = this.shadowRoot.querySelector(".mq-inline-slot");
       this._artEl = this.shadowRoot.querySelector(".np-art");
       this._fallbackEl = this.shadowRoot.querySelector(".np-art-fallback");
       this._sourceEl = this.shadowRoot.querySelector(".np-source");
@@ -1762,11 +1757,7 @@ class MediaQueueCard extends HTMLElement {
       this._saveBtn = this.shadowRoot.querySelector(".mq-save");
       this._cardEl.addEventListener("click", (e) => {
         const path = e.composedPath();
-        if (
-          path.includes(this._featuresEl) ||
-          path.includes(this._inlineSlotEl) ||
-          path.includes(this._sectionEl)
-        ) {
+        if (path.includes(this._featuresEl) || path.includes(this._sectionEl)) {
           return;
         }
         this._openMoreInfo();
@@ -1782,7 +1773,6 @@ class MediaQueueCard extends HTMLElement {
             const path = e.composedPath();
             const inInteractiveZone =
               path.includes(this._featuresEl) ||
-              path.includes(this._inlineSlotEl) ||
               path.includes(this._sectionEl);
             ripple.disabled = !hasTapAction || inInteractiveZone;
           },
@@ -1867,32 +1857,19 @@ class MediaQueueCard extends HTMLElement {
       Array.isArray(this._config.features) ? this._config.features : []
     ).filter((f) => isFeishin || !f?.type?.startsWith("custom:feishin-"));
 
-    const useInline =
-      this._config.features_position === "inline" &&
-      !isVertical &&
-      activeFeatures.length > 0;
-
     const featSig = JSON.stringify({
       activeFeatures,
-      useInline,
       ready: Boolean(this._helpersReady),
     });
     if (this._lastFeatSig !== featSig) {
       this._lastFeatSig = featSig;
-      this._inlineSlotEl.innerHTML = "";
       this._featuresEl.innerHTML = "";
-      this._featureEls = activeFeatures.map((cfg, idx) => {
+      this._featureEls = activeFeatures.map((cfg) => {
         const el = this._createFeatureElement(cfg);
-        if (useInline && idx === 0) {
-          this._inlineSlotEl.appendChild(el);
-        } else {
-          this._featuresEl.appendChild(el);
-        }
+        this._featuresEl.appendChild(el);
         return el;
       });
     }
-    this._topEl.classList.toggle("inline", useInline);
-    this._inlineSlotEl.style.display = useInline ? "block" : "none";
 
     const context = { entity_id: this._config.entity };
     (this._featureEls || []).forEach((el) => {
@@ -2098,6 +2075,11 @@ class MediaQueueCardEditor extends HTMLElement {
       this.shadowRoot.innerHTML = `
         <style>
           :host {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+          }
+          .main-editor {
             display: flex;
             flex-direction: column;
             gap: 16px;
@@ -2377,7 +2359,8 @@ class MediaQueueCardEditor extends HTMLElement {
             color: var(--error-color, #db4437);
             background: rgba(219, 68, 55, 0.12);
           }
-        </style>
+        </style>      
+        <div class="main-editor">
         <ha-expansion-panel outlined>
           <div slot="header" class="panel-header">
             <ha-icon icon="mdi:palette"></ha-icon>
@@ -2456,6 +2439,8 @@ class MediaQueueCardEditor extends HTMLElement {
             </div>
           </div>
         </ha-expansion-panel>
+        </div>
+        <div class="sub-editor-slot" style="display: none;"></div>
       `;
 
       // 1. Top Entity Picker
@@ -2472,10 +2457,9 @@ class MediaQueueCardEditor extends HTMLElement {
         ev.stopPropagation();
         this._emitConfig({ ...this._config, ...ev.detail.value });
       });
-      this.shadowRoot.insertBefore(
-        this._entityForm,
-        this.shadowRoot.querySelector("ha-expansion-panel")
-      );
+
+      const mainEl = this.shadowRoot.querySelector(".main-editor");
+      mainEl.insertBefore(this._entityForm, mainEl.firstChild);
 
       // 2. Queue Section Title Form
       this._nameForm = document.createElement("ha-form");
@@ -2579,6 +2563,11 @@ class MediaQueueCardEditor extends HTMLElement {
             if (!nextFeatures.length) delete next.features;
             this._emitConfig(next);
           });
+          nativeEl.addEventListener("edit-detail-element", (ev) => {
+            ev.stopPropagation();
+            this._subElementConfig = ev.detail.subElementConfig;
+            this._render();
+          });
           this.shadowRoot.querySelector(".native-features-slot").appendChild(nativeEl);
           this.shadowRoot.querySelector(".fallback-features-slot").style.display = "none";
           this._nativeFeaturesEl = nativeEl;
@@ -2586,6 +2575,44 @@ class MediaQueueCardEditor extends HTMLElement {
         }
       });
     }
+
+    const mainEditorEl = this.shadowRoot.querySelector(".main-editor");
+    const subEditorSlot = this.shadowRoot.querySelector(".sub-editor-slot");
+
+    if (this._subElementConfig) {
+      mainEditorEl.style.display = "none";
+      subEditorSlot.style.display = "block";
+      if (!this._subEditorEl) {
+        const subEl = document.createElement("hui-sub-element-editor");
+        subEl.addEventListener("go-back", (ev) => {
+          ev.stopPropagation();
+          this._subElementConfig = null;
+          this._subEditorEl = null;
+          subEditorSlot.innerHTML = "";
+          this._render();
+        });
+        subEl.addEventListener("config-changed", (ev) => {
+          ev.stopPropagation();
+          const idx = this._subElementConfig.index;
+          const features = [...(this._config?.features || [])];
+          features[idx] = ev.detail.config;
+          this._subElementConfig = {
+            ...this._subElementConfig,
+            elementConfig: ev.detail.config,
+          };
+          this._emitConfig({ ...this._config, features });
+        });
+        subEditorSlot.appendChild(subEl);
+        this._subEditorEl = subEl;
+      }
+      this._subEditorEl.hass = this._hass;
+      this._subEditorEl.context = { entity_id: this._config?.entity || "" };
+      this._subEditorEl.setConfig(this._subElementConfig);
+      return;
+    }
+
+    mainEditorEl.style.display = "flex";
+    subEditorSlot.style.display = "none";
 
     if (this._hass) {
       this._entityForm.hass = this._hass;
