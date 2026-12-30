@@ -479,7 +479,7 @@ class MediaQueueSeekFeature extends BaseMediaFeature {
 
   _updateFill(slider, val, max) {
     const pct = max > 0 ? Math.min(100, Math.max(0, (val / max) * 100)) : 0;
-    slider.style.background = `linear-gradient(to right, var(--mq-accent, var(--mq-fallback-accent, var(--primary-color))) ${pct}%, rgba(150, 150, 150, 0.22) ${pct}%)`;
+    slider.style.background = `linear-gradient(to right, var(--mq-accent, var(--feature-color, var(--mq-fallback-accent, var(--primary-color)))) ${pct}%, rgba(150, 150, 150, 0.22) ${pct}%)`;
   }
 }
 
@@ -1440,22 +1440,31 @@ class MediaQueueCard extends HTMLElement {
               var(--ha-card-background, var(--card-background-color));
           }
           .np-hero {
+            position: relative;
+            overflow: hidden;
             display: flex;
             align-items: center;
             gap: 14px;
             min-width: 0;
+            margin: -6px;
+            padding: 6px;
+            border-radius: 14px;
             cursor: pointer;
-            border-radius: 12px;
-            transition: opacity 0.15s ease;
+            --ha-ripple-color: var(--mq-accent, var(--primary-color));
+            --ha-ripple-hover-opacity: 0.04;
+            --ha-ripple-pressed-opacity: 0.12;
           }
           .np-hero:active {
             opacity: 0.8;
+          }
+          .np-hero.no-action {
+            cursor: default;
           }
           .np-hero.vertical {
             flex-direction: column;
             text-align: center;
             gap: 10px;
-            padding-top: 4px;
+            padding-top: 10px;
           }
           .np-hero.vertical .np-art-wrap {
             width: 84px;
@@ -1701,6 +1710,7 @@ class MediaQueueCard extends HTMLElement {
         </style>
         <ha-card>
           <div class="np-hero">
+            <ha-ripple></ha-ripple>
             <div class="np-art-wrap">
               <img class="np-art" alt="" style="display: none;" />
               <ha-icon class="np-art-fallback" icon="mdi:music"></ha-icon>
@@ -1781,6 +1791,13 @@ class MediaQueueCard extends HTMLElement {
 
     const isVertical = this._config.layout === "vertical";
     this.shadowRoot.querySelector(".np-hero").classList.toggle("vertical", isVertical);
+
+    const hasTapAction = (this._config?.tap_action?.action || "more-info") !== "none";
+    const heroEl = this.shadowRoot.querySelector(".np-hero");
+    heroEl.classList.toggle("vertical", isVertical);
+    heroEl.classList.toggle("no-action", !hasTapAction);
+    const rippleEl = heroEl.querySelector("ha-ripple");
+    if (rippleEl) rippleEl.disabled = !hasTapAction;
 
     if (artUrl && isLoaded) {
       if (this._lastArt !== artUrl || this._lastColorSetting !== accentMode) {
