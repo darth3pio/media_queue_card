@@ -2084,6 +2084,31 @@ class MediaQueueCardEditor extends HTMLElement {
             flex-direction: column;
             gap: 16px;
           }
+          .sub-header {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding-bottom: 12px;
+            margin-bottom: 14px;
+            border-bottom: 1px solid var(--divider-color, rgba(255, 255, 255, 0.14));
+            font-size: 16px;
+            font-weight: 500;
+            color: var(--primary-text-color);
+          }
+          .sub-back-btn {
+            border: none;
+            background: transparent;
+            color: var(--primary-text-color);
+            cursor: pointer;
+            padding: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 50%;
+          }
+          .sub-back-btn:hover {
+            background: rgba(150, 150, 150, 0.14);
+          }
           ha-expansion-panel {
             --expansion-panel-summary-padding: 0 16px;
             --expansion-panel-content-padding: 0;
@@ -2582,49 +2607,119 @@ class MediaQueueCardEditor extends HTMLElement {
     if (this._subElementConfig) {
       mainEditorEl.style.display = "none";
       subEditorSlot.style.display = "block";
-      const mountSubEditor = async () => {
-        if (!customElements.get("hui-sub-element-editor")) {
-          const tileEl = await ensureTileFeaturesLoaded(this._hass, this._config?.entity);
-          if (tileEl?.constructor?.getConfigElement) {
-            const tileEditor = await tileEl.constructor.getConfigElement();
-            tileEditor.hass = this._hass;
-            tileEditor.setConfig({
-              type: "tile",
-              entity: this._config?.entity || "media_player.placeholder",
-              features: [{ type: "media-player-playback" }],
-            });
+
+      const idx = this._subElementConfig.index;
+      const features = Array.isArray(this._config?.features)
+        ? this._config.features
+        : [];
+      const currentFeat = features[idx] || this._subElementConfig.elementConfig || {};
+      const featType = currentFeat.type;
+
+      if (!this._subFormEl || this._subFeatType !== featType) {
+        this._subFeatType = featType;
+        subEditorSlot.innerHTML = `
+          <div class="sub-header">
+            <button type="button" class="sub-back-btn" title="Back">
+              <ha-icon icon="mdi:chevron-left"></ha-icon>
+            </button>
+            <span>Feature editor</span>
+          </div>
+          <div class="sub-form-wrap"></div>
+        `;
+        subEditorSlot.querySelector(".sub-back-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          this._subElementConfig = null;
+          this._subFormEl = null;
+          this._subFeatType = null;
+          subEditorSlot.innerHTML = "";
+          this._render();
+        });
+
+        const form = document.createElement("ha-form");
+        if (featType === "media-player-playback") {
+          form.schema = [
+            { name: "custom_controls", selector: { boolean: {} } },
+            {
+              name: "controls",
+              selector: {
+                select: {
+                  multiple: true,
+                  mode: "list",
+                  options: [
+                    { value: "play_pause", label: "Play / Pause" },
+                    { value: "previous", label: "Previous" },
+                    { value: "next", label: "Next" },
+                    { value: "stop", label: "Stop" },
+                    { value: "repeat", label: "Repeat" },
+                    { value: "shuffle", label: "Shuffle" },
+                  ],
+                },
+              },
+            },
+            { name: "hide_disabled_controls", selector: { boolean: {} } },
+          ];
+          form.computeLabel = (s) =>
+            ({
+              custom_controls: "Customise controls",
+              controls: "Controls",
+              hide_disabled_controls: "Hide disabled controls",
+            }[s.name] || s.name);
+          form.computeHelper = (s) =>
+            s.name === "hide_disabled_controls"
+              ? "Hide controls that don't apply to the current state instead of showing them disabled"
+              : "";
+        } else if (featType === "media-player-volume-slider") {
+          form.schema = [{ name: "show_mute_button", selector: { boolean: {} } }];
+          form.computeLabel = () => "Show mute button";
+        } else {
+          form.schema = [];
+        }
+
+        form.addEventListener("value-changed", (ev) => {
+          ev.stopPropagation();
+          const val = ev.detail.value || {};
+          const updated = { type: featType };
+
+          if (featType === "media-player-playback") {
+            if (val.custom_controls) {
+              updated.controls =
+                Array.isArray(val.controls) && val.controls.length
+                  ? val.controls
+                  : ["previous", "play_pause", "next"];
+            }
+            if (val.hide_disabled_controls) {
+              updated.hide_disabled_controls = true;
+            }
+          } else if (featType === "media-player-volume-slider") {
+            if (val.show_mute_button) {
+              updated.show_mute_button = true;
+            }
           }
-          await customElements.whenDefined("hui-sub-element-editor");
-        }
-        if (!this._subElementConfig) return;
-        if (!this._subEditorEl) {
-          const subEl = document.createElement("hui-sub-element-editor");
-          subEl.addEventListener("go-back", (ev) => {
-            ev.stopPropagation();
-            this._subElementConfig = null;
-            this._subEditorEl = null;
-            subEditorSlot.innerHTML = "";
-            this._render();
-          });
-          subEl.addEventListener("config-changed", (ev) => {
-            ev.stopPropagation();
-            const idx = this._subElementConfig.index;
-            const features = [...(this._config?.features || [])];
-            features[idx] = ev.detail.config;
-            this._subElementConfig = {
-              ...this._subElementConfig,
-              elementConfig: ev.detail.config,
-            };
-            this._emitConfig({ ...this._config, features });
-          });
-          subEditorSlot.appendChild(subEl);
-          this._subEditorEl = subEl;
-        }
-        this._subEditorEl.hass = this._hass;
-        this._subEditorEl.context = { entity_id: this._config?.entity || "" };
-        this._subEditorEl.setConfig(this._subElementConfig);
-      };
-      mountSubEditor();
+
+          const nextFeatures = [...(this._config?.features || [])];
+          nextFeatures[idx] = updated;
+          this._emitConfig({ ...this._config, features: nextFeatures });
+          this._render();
+        });
+
+        subEditorSlot.querySelector(".sub-form-wrap").appendChild(form);
+        this._subFormEl = form;
+      }
+
+      this._subFormEl.hass = this._hass;
+      if (featType === "media-player-playback") {
+        const hasCustom = Array.isArray(currentFeat.controls);
+        this._subFormEl.schema[1].hidden = !hasCustom;
+        this._subFormEl.data = {
+          custom_controls: hasCustom,
+          controls: hasCustom ? currentFeat.controls : ["previous", "play_pause", "next"],
+          hide_disabled_controls: Boolean(currentFeat.hide_disabled_controls),
+        };
+      } else if (featType === "media-player-volume-slider") {
+        this._subFormEl.data = {
+          show_mute_button: Boolean(currentFeat.show_mute_button),
+        };
+      }
       return;
     }
 
