@@ -1538,6 +1538,27 @@ class MediaQueueCard extends HTMLElement {
             width: 100%;
           }
           .mq-features:empty { display: none; }
+          .np-top {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            min-width: 0;
+          }
+          .np-top.inline {
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+          }
+          .np-top.inline .np-hero {
+            flex: 1 1 0;
+            min-width: 0;
+          }
+          .np-top.inline .mq-inline-slot {
+            flex: 0 0 48%;
+            max-width: 48%;
+            min-width: 0;
+          }
           .mq-section {
             display: flex;
             flex-direction: column;
@@ -1707,17 +1728,20 @@ class MediaQueueCard extends HTMLElement {
         </style>
         <ha-card>
           <ha-ripple></ha-ripple>
-          <div class="np-hero">
-            <div class="np-art-wrap">
-              <img class="np-art" alt="" style="display: none;" />
-              <ha-icon class="np-art-fallback" icon="mdi:music"></ha-icon>
+          <div class="np-top">
+            <div class="np-hero">
+              <div class="np-art-wrap">
+                <img class="np-art" alt="" style="display: none;" />
+                <ha-icon class="np-art-fallback" icon="mdi:music"></ha-icon>
+              </div>
+              <div class="np-meta">
+                <div class="np-source">Idle</div>
+                <div class="np-title">Nothing Playing</div>
+                <div class="np-artist"></div>
+                <div class="np-album"></div>
+              </div>
             </div>
-            <div class="np-meta">
-              <div class="np-source">Idle</div>
-              <div class="np-title">Nothing Playing</div>
-              <div class="np-artist"></div>
-              <div class="np-album"></div>
-            </div>
+            <div class="mq-inline-slot" style="display: none;"></div>
           </div>
           <div class="mq-features"></div>
           <div class="mq-section">
@@ -1741,6 +1765,8 @@ class MediaQueueCard extends HTMLElement {
       `;
 
       this._cardEl = this.shadowRoot.querySelector("ha-card");
+      this._topEl = this.shadowRoot.querySelector(".np-top");
+      this._inlineSlotEl = this.shadowRoot.querySelector(".mq-inline-slot");
       this._artEl = this.shadowRoot.querySelector(".np-art");
       this._fallbackEl = this.shadowRoot.querySelector(".np-art-fallback");
       this._sourceEl = this.shadowRoot.querySelector(".np-source");
@@ -1757,12 +1783,16 @@ class MediaQueueCard extends HTMLElement {
       this._saveBtn = this.shadowRoot.querySelector(".mq-save");
       this._cardEl.addEventListener("click", (e) => {
         const path = e.composedPath();
-        if (path.includes(this._featuresEl) || path.includes(this._sectionEl)) {
+        if (
+          path.includes(this._featuresEl) ||
+          path.includes(this._inlineSlotEl) ||
+          path.includes(this._sectionEl)
+        ) {
           return;
         }
         this._openMoreInfo();
       });
-      
+
       const ripple = this._cardEl.querySelector("ha-ripple");
       if (ripple) {
         this._cardEl.addEventListener(
@@ -1772,7 +1802,9 @@ class MediaQueueCard extends HTMLElement {
               (this._config?.tap_action?.action || "more-info") !== "none";
             const path = e.composedPath();
             const inInteractiveZone =
-              path.includes(this._featuresEl) || path.includes(this._sectionEl);
+              path.includes(this._featuresEl) ||
+              path.includes(this._inlineSlotEl) ||
+              path.includes(this._sectionEl);
             ripple.disabled = !hasTapAction || inInteractiveZone;
           },
           { capture: true }
@@ -1856,19 +1888,32 @@ class MediaQueueCard extends HTMLElement {
       Array.isArray(this._config.features) ? this._config.features : []
     ).filter((f) => isFeishin || !f?.type?.startsWith("custom:feishin-"));
 
+    const useInline =
+      this._config.features_position === "inline" &&
+      !isVertical &&
+      activeFeatures.length > 0;
+
     const featSig = JSON.stringify({
       activeFeatures,
+      useInline,
       ready: Boolean(this._helpersReady),
     });
     if (this._lastFeatSig !== featSig) {
       this._lastFeatSig = featSig;
+      this._inlineSlotEl.innerHTML = "";
       this._featuresEl.innerHTML = "";
-      this._featureEls = activeFeatures.map((cfg) => {
+      this._featureEls = activeFeatures.map((cfg, idx) => {
         const el = this._createFeatureElement(cfg);
-        this._featuresEl.appendChild(el);
+        if (useInline && idx === 0) {
+          this._inlineSlotEl.appendChild(el);
+        } else {
+          this._featuresEl.appendChild(el);
+        }
         return el;
       });
     }
+    this._topEl.classList.toggle("inline", useInline);
+    this._inlineSlotEl.style.display = useInline ? "block" : "none";
 
     const context = { entity_id: this._config.entity };
     (this._featureEls || []).forEach((el) => {
@@ -2305,6 +2350,30 @@ class MediaQueueCardEditor extends HTMLElement {
             width: 65%;
             opacity: 0.45;
           }
+          .pos-sub {
+            font-size: 11px;
+            line-height: 1.3;
+            color: var(--secondary-text-color);
+          }
+          .diag-bar {
+            height: 12px;
+            width: 80%;
+            border-radius: 4px;
+            background: var(--secondary-text-color);
+            opacity: 0.75;
+          }
+          .diag-bar.muted {
+            opacity: 0.4;
+          }
+          .diag-bar.half {
+            width: 42%;
+            height: 14px;
+          }
+          .pos-card:disabled {
+            opacity: 0.45;
+            cursor: default;
+            pointer-events: none;
+          }
           .feature-list {
             display: flex;
             flex-direction: column;
@@ -2419,10 +2488,41 @@ class MediaQueueCardEditor extends HTMLElement {
             <span>Features</span>
           </div>
           <div class="features-slot">
-            <ha-sortable handle-selector=".drag-handle">
-              <div class="feature-list"></div>
-            </ha-sortable>
-            <div class="add-feature-slot"></div>
+            <div class="native-features-slot"></div>
+            <div class="fallback-features-slot">
+              <ha-sortable handle-selector=".drag-handle">
+                <div class="feature-list"></div>
+              </ha-sortable>
+              <div class="add-feature-slot"></div>
+            </div>
+            <div class="layout-section" style="margin-top: 14px;">
+              <div class="layout-heading">Features position</div>
+              <div class="layout-grid">
+                <button type="button" class="layout-card pos-card" data-pos="bottom">
+                  <div class="layout-card-top">
+                    <span class="layout-radio"></span>
+                    <span>Bottom</span>
+                  </div>
+                  <div class="pos-sub">Displays all features stacked</div>
+                  <div class="layout-diagram vertical">
+                    <div class="diag-bar"></div>
+                    <div class="diag-bar muted"></div>
+                  </div>
+                </button>
+                <button type="button" class="layout-card pos-card" data-pos="inline">
+                  <div class="layout-card-top">
+                    <span class="layout-radio"></span>
+                    <span>Inline</span>
+                  </div>
+                  <div class="pos-sub">Displays features in two columns, starting next to the name</div>
+                  <div class="layout-diagram">
+                    <div class="diag-bar half"></div>
+                    <div class="diag-bar half muted"></div>
+                  </div>
+                </button>
+              </div>
+              <div class="color-helper">Always displayed at the bottom if the content layout is vertical</div>
+            </div>
           </div>
         </ha-expansion-panel>
       `;
@@ -2474,7 +2574,7 @@ class MediaQueueCardEditor extends HTMLElement {
       });
 
       // Content Layout Selector Cards
-      this.shadowRoot.querySelectorAll(".layout-card").forEach((cardBtn) => {
+      this.shadowRoot.querySelectorAll(".layout-card[data-layout]").forEach((cardBtn) => {
         cardBtn.addEventListener("click", () => {
           const chosen = cardBtn.dataset.layout;
           const next = { ...this._config };
@@ -2536,6 +2636,39 @@ class MediaQueueCardEditor extends HTMLElement {
         this._emitConfig({ ...this._config, features });
       });
       this.shadowRoot.querySelector(".add-feature-slot").appendChild(this._addFeatureForm);
+
+      // Features Position Selector Cards
+      this.shadowRoot.querySelectorAll(".pos-card").forEach((posBtn) => {
+        posBtn.addEventListener("click", () => {
+          const chosen = posBtn.dataset.pos;
+          const next = { ...this._config };
+          if (chosen === "bottom") {
+            delete next.features_position;
+          } else {
+            next.features_position = chosen;
+          }
+          this._emitConfig(next);
+          this._render();
+        });
+      });
+
+      // Load native Home Assistant card-features-editor
+      ensureTileFeaturesLoaded(this._hass, this._config?.entity)?.then(() => {
+        if (!this._nativeFeaturesEl && customElements.get("hui-card-features-editor")) {
+          const nativeEl = document.createElement("hui-card-features-editor");
+          nativeEl.addEventListener("features-changed", (ev) => {
+            ev.stopPropagation();
+            const nextFeatures = ev.detail.features || [];
+            const next = { ...this._config, features: nextFeatures };
+            if (!nextFeatures.length) delete next.features;
+            this._emitConfig(next);
+          });
+          this.shadowRoot.querySelector(".native-features-slot").appendChild(nativeEl);
+          this.shadowRoot.querySelector(".fallback-features-slot").style.display = "none";
+          this._nativeFeaturesEl = nativeEl;
+          this._render();
+        }
+      });
     }
 
     if (this._hass) {
@@ -2580,9 +2713,29 @@ class MediaQueueCardEditor extends HTMLElement {
 
     // Sync Content layout selection
     const activeLayout = this._config?.layout === "vertical" ? "vertical" : "horizontal";
-    this.shadowRoot.querySelectorAll(".layout-card").forEach((cardBtn) => {
+    this.shadowRoot.querySelectorAll(".layout-card[data-layout]").forEach((cardBtn) => {
       cardBtn.classList.toggle("selected", cardBtn.dataset.layout === activeLayout);
     });
+
+    const isVerticalLayout = this._config?.layout === "vertical";
+    const activePos =
+      !isVerticalLayout && this._config?.features_position === "inline"
+        ? "inline"
+        : "bottom";
+    this.shadowRoot.querySelectorAll(".pos-card").forEach((posBtn) => {
+      posBtn.disabled = isVerticalLayout;
+      posBtn.classList.toggle("selected", posBtn.dataset.pos === activePos);
+    });
+
+    if (this._nativeFeaturesEl) {
+      this._nativeFeaturesEl.hass = this._hass;
+      this._nativeFeaturesEl.stateObj = this._config?.entity
+        ? this._hass?.states?.[this._config.entity]
+        : undefined;
+      this._nativeFeaturesEl.features = Array.isArray(this._config?.features)
+        ? this._config.features
+        : [];
+    }
 
     const menuEl = this.shadowRoot.querySelector(".color-menu");
     menuEl.style.display = this._colorMenuOpen ? "block" : "none";
