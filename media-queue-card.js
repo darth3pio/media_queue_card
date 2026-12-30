@@ -1762,6 +1762,22 @@ class MediaQueueCard extends HTMLElement {
         }
         this._openMoreInfo();
       });
+      
+      const ripple = this._cardEl.querySelector("ha-ripple");
+      if (ripple) {
+        this._cardEl.addEventListener(
+          "pointerdown",
+          (e) => {
+            const hasTapAction =
+              (this._config?.tap_action?.action || "more-info") !== "none";
+            const path = e.composedPath();
+            const inInteractiveZone =
+              path.includes(this._featuresEl) || path.includes(this._sectionEl);
+            ripple.disabled = !hasTapAction || inInteractiveZone;
+          },
+          { capture: true }
+        );
+      }
 
       this._artEl.addEventListener("error", () => {
         this._artEl.style.display = "none";
