@@ -1119,6 +1119,14 @@ class MediaQueueCard extends HTMLElement {
 
   _openMoreInfo() {
     if (!this._config?.entity) return;
+    const action = this._config?.tap_action?.action || "more-info";
+    if (action === "none") return;
+    if (action === "toggle") {
+      this._hass.callService("media_player", "media_play_pause", {
+        entity_id: this._config.entity,
+      });
+      return;
+    }
     this.dispatchEvent(
       new CustomEvent("hass-more-info", {
         detail: { entityId: this._config.entity },
@@ -1202,6 +1210,20 @@ class MediaQueueCard extends HTMLElement {
           }
           .np-hero:active {
             opacity: 0.8;
+          }
+          .np-hero.vertical {
+            flex-direction: column;
+            text-align: center;
+            gap: 10px;
+            padding-top: 4px;
+          }
+          .np-hero.vertical .np-art-wrap {
+            width: 84px;
+            height: 84px;
+          }
+          .np-hero.vertical .np-meta {
+            width: 100%;
+            align-items: center;
           }
           .np-art-wrap {
             width: 72px;
@@ -1517,6 +1539,9 @@ class MediaQueueCard extends HTMLElement {
     this._albumEl.textContent = album;
     this._albumEl.style.display = album ? "block" : "none";
 
+    const isVertical = this._config.layout === "vertical";
+    this.shadowRoot.querySelector(".np-hero").classList.toggle("vertical", isVertical);
+
     if (artUrl && isLoaded) {
       if (this._lastArt !== artUrl || this._lastColorSetting !== colorSetting) {
         this._lastArt = artUrl;
@@ -1694,10 +1719,16 @@ const AVAILABLE_FEATURES = [
 ];
 
 const COLOR_CHOICES = [
-  { value: "auto", label: "Auto (Album → Player → Theme)", icon: "mdi:auto-fix" },
-  { value: "album", label: "Album Cover", icon: "mdi:album" },
-  { value: "player", label: "Player Accent (e.g. Feishin)", icon: "mdi:palette-outline" },
-  { value: "primary", label: "Home Assistant Theme", dot: "var(--primary-color, #03a9f4)" },
+  { value: "auto", label: "Auto (Album → Player → Theme)", icon: "mdi:auto-fix", helper: "Extracts accent colour from the album cover, falling back to player or theme." },
+  { value: "album", label: "Album Cover", icon: "mdi:album", helper: "Extracts accent colour from the playing album cover." },
+  { value: "player", label: "Player Accent (e.g. Feishin)", icon: "mdi:palette-outline", helper: "Uses the player integration's reported accent colour when available." },
+  { value: "primary", label: "Home Assistant Theme", dot: "var(--primary-color, #03a9f4)", helper: "Matches your active Home Assistant theme primary colour." },
+];
+
+const TAP_ACTIONS = [
+  { value: "more-info", label: "More info" },
+  { value: "toggle", label: "Play / Pause (Toggle)" },
+  { value: "none", label: "Nothing" },
 ];
 
 class MediaQueueCardEditor extends HTMLElement {
@@ -1710,6 +1741,7 @@ class MediaQueueCardEditor extends HTMLElement {
     this._hass = hass;
     if (this._entityForm) this._entityForm.hass = hass;
     if (this._nameForm) this._nameForm.hass = hass;
+    if (this._interactionsForm) this._interactionsForm.hass = hass;
     if (this._addFeatureForm) this._addFeatureForm.hass = hass;
   }
 
@@ -1879,6 +1911,115 @@ class MediaQueueCardEditor extends HTMLElement {
             background: color-mix(in srgb, var(--primary-color) 18%, transparent);
             font-weight: 600;
           }
+          .color-helper {
+            font-size: 12px;
+            line-height: 1.35;
+            color: var(--secondary-text-color);
+            padding: 4px 4px 0;
+          }
+          .layout-section {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+          }
+          .layout-heading {
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--primary-text-color);
+          }
+          .layout-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+          }
+          .layout-card {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 12px;
+            border-radius: 12px;
+            border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.16));
+            background: var(--secondary-background-color);
+            color: var(--primary-text-color);
+            font-family: inherit;
+            cursor: pointer;
+            text-align: left;
+          }
+          .layout-card.selected {
+            border-color: var(--primary-color);
+            background: color-mix(in srgb, var(--primary-color) 14%, var(--secondary-background-color));
+          }
+          .layout-card-top {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            font-weight: 500;
+          }
+          .layout-radio {
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            border: 2px solid var(--secondary-text-color);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            box-sizing: border-box;
+            flex-shrink: 0;
+          }
+          .layout-card.selected .layout-radio {
+            border-color: var(--primary-color);
+          }
+          .layout-card.selected .layout-radio::after {
+            content: "";
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--primary-color);
+          }
+          .layout-diagram {
+            height: 54px;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, 0.24);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 8px;
+            box-sizing: border-box;
+          }
+          .layout-diagram.vertical {
+            flex-direction: column;
+            gap: 5px;
+          }
+          .diag-art {
+            width: 22px;
+            height: 22px;
+            border-radius: 5px;
+            background: var(--secondary-text-color);
+            opacity: 0.75;
+            flex-shrink: 0;
+          }
+          .diag-lines {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            width: 44px;
+          }
+          .layout-diagram.vertical .diag-lines {
+            align-items: center;
+          }
+          .diag-line {
+            height: 4px;
+            border-radius: 2px;
+            background: var(--secondary-text-color);
+            opacity: 0.65;
+            width: 100%;
+          }
+          .diag-line.short {
+            width: 65%;
+            opacity: 0.45;
+          }
           .feature-list {
             display: flex;
             flex-direction: column;
@@ -1940,11 +2081,50 @@ class MediaQueueCardEditor extends HTMLElement {
                 </div>
                 <ha-icon icon="mdi:menu-down" style="color: var(--secondary-text-color);"></ha-icon>
               </button>
+              <div class="color-helper"></div>
               <div class="color-menu" style="display: none;">
                 <div class="color-menu-list"></div>
               </div>
             </div>
+            <div class="layout-section">
+              <div class="layout-heading">Content layout</div>
+              <div class="layout-grid">
+                <button type="button" class="layout-card" data-layout="horizontal">
+                  <div class="layout-card-top">
+                    <span class="layout-radio"></span>
+                    <span>Horizontal</span>
+                  </div>
+                  <div class="layout-diagram">
+                    <div class="diag-art"></div>
+                    <div class="diag-lines">
+                      <div class="diag-line"></div>
+                      <div class="diag-line short"></div>
+                    </div>
+                  </div>
+                </button>
+                <button type="button" class="layout-card" data-layout="vertical">
+                  <div class="layout-card-top">
+                    <span class="layout-radio"></span>
+                    <span>Vertical</span>
+                  </div>
+                  <div class="layout-diagram vertical">
+                    <div class="diag-art"></div>
+                    <div class="diag-lines">
+                      <div class="diag-line"></div>
+                      <div class="diag-line short"></div>
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </div>
           </div>
+        </ha-expansion-panel>
+        <ha-expansion-panel outlined>
+          <div slot="header" class="panel-header">
+            <ha-icon icon="mdi:gesture-tap"></ha-icon>
+            <span>Interactions</span>
+          </div>
+          <div class="interactions-slot"></div>
         </ha-expansion-panel>
         <ha-expansion-panel outlined>
           <div slot="header" class="panel-header">
@@ -1999,6 +2179,45 @@ class MediaQueueCardEditor extends HTMLElement {
         this._render();
       });
 
+      // Content Layout Selector Cards
+      this.shadowRoot.querySelectorAll(".layout-card").forEach((cardBtn) => {
+        cardBtn.addEventListener("click", () => {
+          const chosen = cardBtn.dataset.layout;
+          const next = { ...this._config };
+          if (chosen === "horizontal") {
+            delete next.layout;
+          } else {
+            next.layout = chosen;
+          }
+          this._emitConfig(next);
+          this._render();
+        });
+      });
+
+      // Interactions Panel Form
+      this._interactionsForm = document.createElement("ha-form");
+      this._interactionsForm.schema = [
+        {
+          name: "tap_action",
+          selector: {
+            select: { mode: "dropdown", options: TAP_ACTIONS },
+          },
+        },
+      ];
+      this._interactionsForm.computeLabel = () => "Tap behaviour (Now Playing)";
+      this._interactionsForm.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        const action = ev.detail.value?.tap_action || "more-info";
+        const next = { ...this._config };
+        if (action === "more-info") {
+          delete next.tap_action;
+        } else {
+          next.tap_action = { action };
+        }
+        this._emitConfig(next);
+      });
+      this.shadowRoot.querySelector(".interactions-slot").appendChild(this._interactionsForm);
+
       // 4. Drag-and-drop reorder listener
       this.shadowRoot
         .querySelector("ha-sortable")
@@ -2039,14 +2258,18 @@ class MediaQueueCardEditor extends HTMLElement {
     if (this._hass) {
       this._entityForm.hass = this._hass;
       this._nameForm.hass = this._hass;
+      this._interactionsForm.hass = this._hass;
       this._addFeatureForm.hass = this._hass;
     }
 
     this._entityForm.data = { entity: this._config?.entity || "" };
     this._nameForm.data = { name: this._config?.name || "" };
+    this._interactionsForm.data = {
+      tap_action: this._config?.tap_action?.action || "more-info",
+    };
     this._addFeatureForm.data = { add_feature: "" };
 
-    // Sync colour trigger & menu
+    // Sync colour trigger, helper text & menu
     const currentColor = this._config?.color || this._config?.accent_mode || "auto";
     const activeChoice =
       COLOR_CHOICES.find((c) => c.value === currentColor) || COLOR_CHOICES[0];
@@ -2055,6 +2278,14 @@ class MediaQueueCardEditor extends HTMLElement {
       : `<ha-icon class="color-icon" icon="${activeChoice.icon}"></ha-icon>`;
     this.shadowRoot.querySelector(".color-trigger-value").textContent =
       activeChoice.label;
+    this.shadowRoot.querySelector(".color-helper").textContent =
+      activeChoice.helper || "";
+
+    // Sync Content layout selection
+    const activeLayout = this._config?.layout === "vertical" ? "vertical" : "horizontal";
+    this.shadowRoot.querySelectorAll(".layout-card").forEach((cardBtn) => {
+      cardBtn.classList.toggle("selected", cardBtn.dataset.layout === activeLayout);
+    });
 
     const menuEl = this.shadowRoot.querySelector(".color-menu");
     menuEl.style.display = this._colorMenuOpen ? "block" : "none";
