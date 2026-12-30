@@ -596,10 +596,12 @@ class MusicAssistantQueueProvider {
   _extractImage(item, media) {
     const img =
       item?.image ||
+      item?.media_image ||
       media?.image ||
       media?.album?.image ||
-      media?.album?.discart_image ||
-      media?.metadata?.images?.[0];
+      media?.metadata?.images?.[0] ||
+      media?.album?.metadata?.images?.[0] ||
+      media?.album?.discart_image;
     if (!img) return null;
     if (typeof img === "string") return img || null;
     return img.path || img.url || null;
@@ -1539,7 +1541,7 @@ class MediaQueueCard extends HTMLElement {
         : "";
 
       const artHtml = item.art
-        ? `<img class="mq-art" src="${item.art}" loading="lazy" decoding="async" onerror="this.style.display='none'" alt="" />`
+        ? `<img class="mq-art" src="${item.art}" decoding="async" onerror="this.style.display='none'" alt="" />`
         : "";
 
       row.innerHTML = `
