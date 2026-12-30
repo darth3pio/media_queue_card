@@ -1165,8 +1165,7 @@ class MediaQueueCard extends HTMLElement {
         (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
     const album = isRadio ? "" : attrs.media_album_name || "";
     const artUrl = attrs.entity_picture || attrs.media_image_url || "";
-    const isDark = Boolean(this._hass?.themes?.darkMode);  
-    const colorSetting = this._config.color || this._config.accent_mode || "auto";
+    const isDark = Boolean(this._hass?.themes?.darkMode);
     const accentMode = this._config.color || this._config.accent_mode || "auto";
     const useAlbumArt = accentMode === "auto" || accentMode === "album";
     const fallbackAccent = getFallbackAccent(this._hass, stateObj, accentMode);
@@ -1543,9 +1542,9 @@ class MediaQueueCard extends HTMLElement {
     this.shadowRoot.querySelector(".np-hero").classList.toggle("vertical", isVertical);
 
     if (artUrl && isLoaded) {
-      if (this._lastArt !== artUrl || this._lastColorSetting !== colorSetting) {
+      if (this._lastArt !== artUrl || this._lastColorSetting !== accentMode) {
         this._lastArt = artUrl;
-        this._lastColorSetting = colorSetting;
+        this._lastColorSetting = accentMode;
         this._artEl.src = artUrl;
         this._extractedAccent = null;
 
@@ -1555,7 +1554,7 @@ class MediaQueueCard extends HTMLElement {
               this._config.color || this._config.accent_mode || "auto";
             if (
               this._lastArt === artUrl &&
-              currentSetting === colorSetting &&
+              currentSetting === accentMode &&
               extracted
             ) {
               this._extractedAccent = extracted;
@@ -1882,16 +1881,17 @@ class MediaQueueCardEditor extends HTMLElement {
             flex-shrink: 0;
             --mdc-icon-size: 20px;
           }
-          .color-picker-wrap {
-            position: relative;
+          .color-trigger.open {
+            border-radius: 8px 8px 0 0;
+            border-bottom-color: transparent;
           }
           .color-menu {
             position: absolute;
-            top: calc(100% + 4px);
+            top: 100%;
             left: 0;
             right: 0;
             z-index: 100;
-            border-radius: 12px;
+            border-radius: 0 0 12px 12px;
             border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.14));
             background: var(--card-background-color, #1c1c1c);
             box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
@@ -2309,6 +2309,7 @@ class MediaQueueCardEditor extends HTMLElement {
 
     const menuEl = this.shadowRoot.querySelector(".color-menu");
     menuEl.style.display = this._colorMenuOpen ? "block" : "none";
+    this.shadowRoot.querySelector(".color-trigger").classList.toggle("open", Boolean(this._colorMenuOpen));
     if (this._colorMenuOpen) {
       this._renderColorOptions();
     }
