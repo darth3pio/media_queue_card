@@ -584,6 +584,8 @@ class FeishinQueueProvider {
   }
 }
 
+const maArtCache = new Map();
+
 class MusicAssistantQueueProvider {
   constructor(hass, playerId) {
     this.hass = hass;
@@ -687,9 +689,12 @@ class MusicAssistantQueueProvider {
           })
           .filter(Boolean);
 
+        const artPromise = this._resolveMissingArt(paged.queue_items, items);
+
         return {
           items,
           total: totalCount || items.length,
+          artPromise,
         };
       }
 
@@ -718,6 +723,53 @@ class MusicAssistantQueueProvider {
       console.warn("MediaQueueCard: music_assistant.get_queue error:", err);
       return { items: [], total: 0 };
     }
+  }
+
+  async _resolveMissingArt(rawItems, mappedItems) {
+    let changed = false;
+    for (let i = 0; i < mappedItems.length; i++) {
+      const mapped = mappedItems[i];
+      const raw = rawItems[i];
+      if (!mapped || mapped.art || !raw) continue;
+
+      const media = raw.media_item || raw;
+      const cacheKey = media.album?.uri || media.uri || `${mapped.artist}|${mapped.title}`;
+
+      if (maArtCache.has(cacheKey)) {
+        const cached = maArtCache.get(cacheKey);
+        if (cached) {
+          mapped.art = cached;
+          changed = true;
+        }
+        continue;
+      }
+
+      try {
+        const res = await this.hass.callService(
+          "music_assistant",
+          "search",
+          {
+            name: mapped.title,
+            artist: mapped.artist !== "Unknown Artist" ? mapped.artist : undefined,
+            media_type: ["track"],
+            limit: 1,
+          },
+          undefined,
+          false,
+          true
+        );
+        const tracks = res?.response?.tracks || res?.tracks || [];
+        const img = this._extractImage(tracks[0], tracks[0]);
+        maArtCache.set(cacheKey, img || "");
+        if (img) {
+          mapped.art = img;
+          changed = true;
+        }
+      } catch {
+        maArtCache.set(cacheKey, "");
+      }
+    }
+    return changed;
   }
 
   async playItem(item) {
@@ -902,12 +954,19 @@ class MediaQueueCard extends HTMLElement {
     if (sig === this._lastQueueFetchSig && this._serverItems) return;
     this._lastQueueFetchSig = sig;
 
-    const { items, total } = await provider.fetchQueue();
+    const { items, total, artPromise } = await provider.fetchQueue();
     this._serverItems = items;
     this._queueTotal = total;
     this._canEdit = Boolean(provider.canEdit);
     if (!this._stagedItems) {
       this._renderList(true);
+    }
+    if (artPromise) {
+      artPromise.then((updated) => {
+        if (updated && !this._stagedItems) {
+          this._renderList(true);
+        }
+      });
     }
   }
 
