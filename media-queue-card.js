@@ -1812,6 +1812,7 @@ class MediaQueueCardEditor extends HTMLElement {
           }
           ha-expansion-panel[expanded] {
             --expansion-panel-content-padding: 12px 16px 16px;
+            overflow: visible;
           }
           .panel-header {
             display: flex;
@@ -1878,12 +1879,19 @@ class MediaQueueCardEditor extends HTMLElement {
             flex-shrink: 0;
             --mdc-icon-size: 20px;
           }
+          .color-picker-wrap {
+            position: relative;
+          }
           .color-menu {
-            margin-top: 6px;
+            position: absolute;
+            top: calc(100% + 4px);
+            left: 0;
+            right: 0;
+            z-index: 100;
             border-radius: 12px;
             border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.14));
             background: var(--card-background-color, #1c1c1c);
-            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
             overflow: hidden;
           }
           .color-menu-list {
@@ -2177,6 +2185,13 @@ class MediaQueueCardEditor extends HTMLElement {
         e.stopPropagation();
         this._colorMenuOpen = !this._colorMenuOpen;
         this._render();
+      });
+
+      this.shadowRoot.addEventListener("click", () => {
+        if (this._colorMenuOpen) {
+          this._colorMenuOpen = false;
+          this._render();
+        }
       });
 
       // Content Layout Selector Cards
