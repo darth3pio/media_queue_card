@@ -1423,6 +1423,10 @@ class MediaQueueCard extends HTMLElement {
             display: flex;
             flex-direction: column;
             gap: 14px;
+            cursor: pointer;
+            --ha-ripple-color: var(--mq-accent, var(--primary-color));
+            --ha-ripple-hover-opacity: 0.04;
+            --ha-ripple-pressed-opacity: 0.12;
             --feature-color: var(--mq-accent, var(--primary-color));
             --control-slider-color: var(--mq-accent, var(--primary-color));
             --state-media-player-active-color: var(--mq-accent, var(--primary-color));
@@ -1438,21 +1442,14 @@ class MediaQueueCard extends HTMLElement {
                 transparent 60%
               ),
               var(--ha-card-background, var(--card-background-color));
+          }ha-card.no-action {
+            cursor: default;
           }
           .np-hero {
-            position: relative;
-            overflow: hidden;
             display: flex;
             align-items: center;
             gap: 14px;
             min-width: 0;
-            margin: -6px;
-            padding: 6px;
-            border-radius: 14px;
-            cursor: pointer;
-            --ha-ripple-color: var(--mq-accent, var(--primary-color));
-            --ha-ripple-hover-opacity: 0.04;
-            --ha-ripple-pressed-opacity: 0.12;
           }
           .np-hero:active {
             opacity: 0.8;
@@ -1464,7 +1461,7 @@ class MediaQueueCard extends HTMLElement {
             flex-direction: column;
             text-align: center;
             gap: 10px;
-            padding-top: 10px;
+            padding-top: 4px;
           }
           .np-hero.vertical .np-art-wrap {
             width: 84px;
@@ -1709,8 +1706,8 @@ class MediaQueueCard extends HTMLElement {
           .mq-save:disabled { opacity: 0.45; cursor: default; }
         </style>
         <ha-card>
+          <ha-ripple></ha-ripple>
           <div class="np-hero">
-            <ha-ripple></ha-ripple>
             <div class="np-art-wrap">
               <img class="np-art" alt="" style="display: none;" />
               <ha-icon class="np-art-fallback" icon="mdi:music"></ha-icon>
@@ -1758,10 +1755,13 @@ class MediaQueueCard extends HTMLElement {
       this._listEl = this.shadowRoot.querySelector(".mq-list");
       this._footerEl = this.shadowRoot.querySelector(".mq-footer");
       this._saveBtn = this.shadowRoot.querySelector(".mq-save");
-
-      this.shadowRoot
-        .querySelector(".np-hero")
-        .addEventListener("click", () => this._openMoreInfo());
+      this._cardEl.addEventListener("click", (e) => {
+        const path = e.composedPath();
+        if (path.includes(this._featuresEl) || path.includes(this._sectionEl)) {
+          return;
+        }
+        this._openMoreInfo();
+      });
 
       this._artEl.addEventListener("error", () => {
         this._artEl.style.display = "none";
