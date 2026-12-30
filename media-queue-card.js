@@ -1866,6 +1866,9 @@ class MediaQueueCardEditor extends HTMLElement {
             overflow: hidden;
             text-overflow: ellipsis;
           }
+          .color-control {
+            position: relative;
+          }
           .color-dot {
             width: 20px;
             height: 20px;
@@ -2081,18 +2084,20 @@ class MediaQueueCardEditor extends HTMLElement {
           <div class="appearance-stack">
             <div class="name-slot"></div>
             <div class="color-picker-wrap">
-              <button type="button" class="color-trigger">
-                <span class="trigger-swatch"></span>
-                <div class="color-trigger-meta">
-                  <span class="color-trigger-caption">Colour</span>
-                  <span class="color-trigger-value">Auto (Album → Player → Theme)</span>
+              <div class="color-control">
+                <button type="button" class="color-trigger">
+                  <span class="trigger-swatch"></span>
+                  <div class="color-trigger-meta">
+                    <span class="color-trigger-caption">Colour</span>
+                    <span class="color-trigger-value">Auto (Album → Player → Theme)</span>
+                  </div>
+                  <ha-icon icon="mdi:menu-down" style="color: var(--secondary-text-color);"></ha-icon>
+                </button>
+                <div class="color-menu" style="display: none;">
+                  <div class="color-menu-list"></div>
                 </div>
-                <ha-icon icon="mdi:menu-down" style="color: var(--secondary-text-color);"></ha-icon>
-              </button>
-              <div class="color-helper"></div>
-              <div class="color-menu" style="display: none;">
-                <div class="color-menu-list"></div>
               </div>
+              <div class="color-helper"></div>
             </div>
             <div class="layout-section">
               <div class="layout-heading">Content layout</div>
