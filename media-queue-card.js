@@ -24,6 +24,8 @@ const findSiblingEntity = (hass, mediaPlayerEntityId, domain, suffix) => {
     "_queue_move_source": "_move_track_source",
     "_queue_move_target": "_move_track_target",
     "_remove_selected": "_remove_selected_track",
+    "_search": "_search_library",
+    "_search_text": "_search_library",
   };
   const resolvedSuffix = entitySuffixMap[suffix] || suffix;
 
@@ -63,7 +65,6 @@ const resolveUiColor = (uiColor) => {
   }
   if (typeof uiColor === "string") {
     if (uiColor === "primary") return "var(--primary-color)";
-    if (uiColor === "accent") return "var(--accent-color)";
     return uiColor.startsWith("#") || uiColor.startsWith("rgb")
       ? uiColor
       : `var(--${uiColor}-color, var(--primary-color))`;
@@ -196,11 +197,32 @@ const ensureTileFeaturesLoaded = (hass, entityId) => {
   return tileHelpersPromise;
 };
 
-class MediaQueueSeekFeature extends HTMLElement {
+const BASE_FEATURE_STYLES = `
+  :host { display: block; width: 100%; }
+  .pill {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: var(--feature-height, 42px);
+    border-radius: var(--feature-border-radius, 12px);
+    background: var(--secondary-background-color);
+    box-sizing: border-box;
+  }
+  .disabled { opacity: 0.45; pointer-events: none; }
+`;
+
+class BaseMediaFeature extends HTMLElement {
   setConfig(config) { this._config = config; }
   set hass(hass) { this._hass = hass; this._render(); }
   set context(context) { this._context = context; this._render(); }
   set stateObj(stateObj) { this._stateObj = stateObj; this._render(); }
+  _getStateObj() {
+    const id = this._context?.entity_id || this._stateObj?.entity_id;
+    return id ? this._hass?.states[id] : this._stateObj;
+  }
+}
+
+class MediaQueueSeekFeature extends BaseMediaFeature {
   static getStubConfig() {
     return { type: "custom:media-queue-seek-feature" };
   }
@@ -214,11 +236,6 @@ class MediaQueueSeekFeature extends HTMLElement {
       clearInterval(this._timer);
       this._timer = null;
     }
-  }
-
-  _getStateObj() {
-    const id = this._context?.entity_id || this._stateObj?.entity_id;
-    return id ? this._hass?.states[id] : this._stateObj;
   }
 
   _formatTime(sec) {
@@ -463,6 +480,230 @@ class MediaQueueSeekFeature extends HTMLElement {
   _updateFill(slider, val, max) {
     const pct = max > 0 ? Math.min(100, Math.max(0, (val / max) * 100)) : 0;
     slider.style.background = `linear-gradient(to right, var(--mq-accent, var(--mq-fallback-accent, var(--primary-color))) ${pct}%, rgba(150, 150, 150, 0.22) ${pct}%)`;
+  }
+}
+
+class FeishinRatingFavoriteFeature extends BaseMediaFeature {
+  static getStubConfig() { return { type: "custom:feishin-rating-favorite-feature" }; }
+
+  _render() {
+    if (!this._hass) return;
+    const stateObj = this._getStateObj();
+    if (!stateObj) return;
+
+    this._currentRating = Number(stateObj.attributes?.rating || 0);
+    const isFav = Boolean(stateObj.attributes?.is_favorite);
+    const trackLoaded = Boolean(stateObj.attributes?.track_loaded);
+    const fallbackAccent = getFallbackAccent(this._hass, stateObj, "player");
+
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `
+        <style>
+          ${BASE_FEATURE_STYLES}
+          .row { display: flex; gap: 6px; width: 100%; height: var(--feature-height, 42px); }
+          .stars-pill { flex: 1 1 0; min-width: 0; justify-content: space-between; padding: 0 4px; }
+          .star-btn {
+            flex: 1 1 0; min-width: 0; height: 100%; background: none; border: none; padding: 0;
+            cursor: pointer; display: flex; align-items: center; justify-content: center;
+            color: var(--disabled-text-color, #9e9e9e); transition: transform 0.12s ease, color 0.12s ease;
+          }
+          .star-btn:hover { transform: scale(1.18); }
+          .star-btn.filled { color: var(--amber-color, #ffc107); }
+          .star-btn.preview { color: var(--amber-color, #ffc107); opacity: 0.7; }
+          .star-btn ha-icon { --mdc-icon-size: min(20px, 5vw); }
+          .fav-btn {
+            width: var(--feature-height, 42px); flex-shrink: 0; border: none; cursor: pointer;
+            justify-content: center; color: var(--primary-text-color);
+            transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+          }
+          .fav-btn:hover { transform: scale(1.06); }
+          .fav-btn.active {
+            color: var(--mq-accent, var(--feature-color, var(--feishin-fallback-accent, var(--primary-color))));
+            background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--feishin-fallback-accent, var(--primary-color)))) 18%, transparent);
+          }
+          .fav-btn ha-icon { --mdc-icon-size: 20px; }
+        </style>
+        <div class="row">
+          <div class="pill stars-pill" role="radiogroup" aria-label="Track rating">
+            ${[1, 2, 3, 4, 5].map((s) => `<button type="button" class="star-btn" data-star="${s}"><ha-icon icon="mdi:star-outline"></ha-icon></button>`).join("")}
+          </div>
+          <button type="button" class="pill fav-btn" title="Favourite"><ha-icon icon="mdi:heart-outline"></ha-icon></button>
+        </div>
+      `;
+
+      const bar = this.shadowRoot.querySelector(".stars-pill");
+      this.shadowRoot.querySelectorAll(".star-btn").forEach((btn) => {
+        const starVal = Number(btn.dataset.star);
+        btn.addEventListener("mouseenter", () => this._paintStars(starVal, true));
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const newRating = starVal === this._currentRating ? 0 : starVal;
+          this._currentRating = newRating;
+          this._paintStars(newRating, false);
+          const numEntity = findSiblingEntity(this._hass, this._getStateObj()?.entity_id, "number", "_rating");
+          if (numEntity) this._hass.callService("number", "set_value", { entity_id: numEntity, value: newRating });
+        });
+      });
+      bar.addEventListener("mouseleave", () => this._paintStars(this._currentRating, false));
+      this.shadowRoot.querySelector(".fav-btn").addEventListener("click", (e) => {
+        e.stopPropagation();
+        const swEntity = findSiblingEntity(this._hass, this._getStateObj()?.entity_id, "switch", "_favorite");
+        if (swEntity) this._hass.callService("switch", "toggle", { entity_id: swEntity });
+      });
+    }
+
+    const favBtn = this.shadowRoot.querySelector(".fav-btn");
+    this.shadowRoot.querySelector(".row").classList.toggle("disabled", !trackLoaded);
+    favBtn.style.setProperty("--feishin-fallback-accent", fallbackAccent);
+    favBtn.classList.toggle("active", isFav);
+    favBtn.querySelector("ha-icon").setAttribute("icon", isFav ? "mdi:heart" : "mdi:heart-outline");
+    this._paintStars(this._currentRating, false);
+  }
+
+  _paintStars(targetRating, isPreview) {
+    this.shadowRoot?.querySelectorAll(".star-btn").forEach((btn) => {
+      const isLit = Number(btn.dataset.star) <= targetRating;
+      btn.classList.toggle("filled", isLit && !isPreview);
+      btn.classList.toggle("preview", isLit && isPreview);
+      btn.querySelector("ha-icon").setAttribute("icon", isLit ? "mdi:star" : "mdi:star-outline");
+    });
+  }
+}
+
+class FeishinPlaylistFeature extends BaseMediaFeature {
+  static getStubConfig() { return { type: "custom:feishin-playlist-feature" }; }
+
+  _render() {
+    if (!this._hass) return;
+    const stateObj = this._getStateObj();
+    if (!stateObj) return;
+
+    const playlists = stateObj.attributes?.playlists || [];
+    const serialized = JSON.stringify(playlists);
+
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `
+        <style>
+          ${BASE_FEATURE_STYLES}
+          select {
+            appearance: none; -webkit-appearance: none; border: none; padding: 0 36px 0 14px;
+            color: var(--primary-text-color); font-family: inherit; font-size: 13px; font-weight: 500;
+            cursor: pointer; outline: none;
+            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://w3.org' viewBox='0 0 24 24' fill='%239e9e9e'><path d='M7.41 8.58L12 13.17l4.59-4.59L18 10l-6 6-6-6 1.41-1.42Z'/></svg>");
+            background-repeat: no-repeat; background-position: right 10px center; background-size: 20px;
+          }
+        </style>
+        <select class="pill" aria-label="Play Feishin Playlist"></select>
+      `;
+      const selectEl = this.shadowRoot.querySelector("select");
+      selectEl.addEventListener("click", (e) => e.stopPropagation());
+      selectEl.addEventListener("change", (e) => {
+        e.stopPropagation();
+        if (!e.target.value) return;
+        this._hass.callService("feishin", "play_media", {
+          entity_id: this._getStateObj()?.entity_id,
+          media_type: "playlist",
+          media_id: e.target.value,
+          play_type: "now",
+        });
+        selectEl.value = "";
+      });
+    }
+
+    if (this._lastPlaylists !== serialized) {
+      this._lastPlaylists = serialized;
+      this.shadowRoot.querySelector("select").innerHTML =
+        `<option value="">Play playlist...</option>` +
+        playlists.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+    }
+  }
+}
+
+class FeishinSearchFeature extends BaseMediaFeature {
+  static getStubConfig() { return { type: "custom:feishin-search-feature" }; }
+
+  _render() {
+    if (!this._hass) return;
+    const stateObj = this._getStateObj();
+    if (!stateObj) return;
+
+    const results = stateObj.attributes?.search_results || [];
+    const serialized = JSON.stringify(results);
+
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `
+        <style>
+          ${BASE_FEATURE_STYLES}
+          .wrap { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+          .row { display: flex; gap: 6px; height: var(--feature-height, 42px); }
+          input, select {
+            flex: 1 1 0; min-width: 0; border: none; padding: 0 12px;
+            color: var(--primary-text-color); font-family: inherit; font-size: 13px; outline: none;
+          }
+          select {
+            appearance: none; -webkit-appearance: none; padding-right: 30px;
+            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://w3.org' viewBox='0 0 24 24' fill='%239e9e9e'><path d='M7.41 8.58L12 13.17l4.59-4.59L18 10l-6 6-6-6 1.41-1.42Z'/></svg>");
+            background-repeat: no-repeat; background-position: right 8px center; background-size: 18px;
+          }
+          .icon-btn {
+            width: var(--feature-height, 42px); height: var(--feature-height, 42px); border: none;
+            border-radius: var(--feature-border-radius, 12px); background: var(--secondary-background-color);
+            color: var(--primary-text-color); cursor: pointer; display: flex; align-items: center;
+            justify-content: center; flex-shrink: 0;
+          }
+          .icon-btn:hover { background: var(--divider-color); }
+          .hidden { display: none; }
+        </style>
+        <div class="wrap">
+          <div class="row">
+            <input class="pill" type="text" placeholder="Search Feishin..." />
+            <button type="button" class="icon-btn search-btn" title="Search"><ha-icon icon="mdi:magnify"></ha-icon></button>
+          </div>
+          <div class="row results-row hidden">
+            <select class="pill results-select"></select>
+            <button type="button" class="icon-btn play-btn" title="Play Now"><ha-icon icon="mdi:play"></ha-icon></button>
+            <button type="button" class="icon-btn queue-btn" title="Add to Queue"><ha-icon icon="mdi:playlist-plus"></ha-icon></button>
+          </div>
+        </div>
+      `;
+
+      const input = this.shadowRoot.querySelector("input");
+      const resultsSelect = this.shadowRoot.querySelector(".results-select");
+      const runSearch = () => {
+        const term = input.value.trim();
+        const textEntity = term && findSiblingEntity(this._hass, this._getStateObj()?.entity_id, "text", "_search");
+        if (textEntity) this._hass.callService("text", "set_value", { entity_id: textEntity, value: term });
+      };
+      const triggerSelected = (playType) => {
+        const val = resultsSelect.value;
+        const idx = val.indexOf(":");
+        if (!val || idx === -1) return;
+        this._hass.callService("feishin", "play_media", {
+          entity_id: this._getStateObj()?.entity_id,
+          media_type: val.slice(0, idx),
+          media_id: val.slice(idx + 1),
+          play_type: playType,
+        });
+      };
+
+      input.addEventListener("click", (e) => e.stopPropagation());
+      input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") runSearch(); });
+      resultsSelect.addEventListener("click", (e) => e.stopPropagation());
+      this.shadowRoot.querySelector(".search-btn").addEventListener("click", (e) => { e.stopPropagation(); runSearch(); });
+      this.shadowRoot.querySelector(".play-btn").addEventListener("click", (e) => { e.stopPropagation(); triggerSelected("now"); });
+      this.shadowRoot.querySelector(".queue-btn").addEventListener("click", (e) => { e.stopPropagation(); triggerSelected("last"); });
+    }
+
+    if (this._lastResults !== serialized) {
+      this._lastResults = serialized;
+      this.shadowRoot.querySelector(".results-row").classList.toggle("hidden", results.length === 0);
+      this.shadowRoot.querySelector(".results-select").innerHTML = results
+        .map((r) => `<option value="${r.key}">${r.label}</option>`)
+        .join("");
+    }
   }
 }
 
@@ -1166,7 +1407,7 @@ class MediaQueueCard extends HTMLElement {
     const album = isRadio ? "" : attrs.media_album_name || "";
     const artUrl = attrs.entity_picture || attrs.media_image_url || "";
     const isDark = Boolean(this._hass?.themes?.darkMode);
-    const accentMode = this._config.color || this._config.accent_mode || "auto";
+    const accentMode = this._config.color || "auto";
     const useAlbumArt = accentMode === "auto" || accentMode === "album";
     const fallbackAccent = getFallbackAccent(this._hass, stateObj, accentMode);
 
@@ -1551,7 +1792,7 @@ class MediaQueueCard extends HTMLElement {
         if (useAlbumArt) {
           extractAlbumAccent(artUrl, isDark).then((extracted) => {
             const currentSetting =
-              this._config.color || this._config.accent_mode || "auto";
+              this._config.color || "auto";
             if (
               this._lastArt === artUrl &&
               currentSetting === accentMode &&
@@ -1609,7 +1850,8 @@ class MediaQueueCard extends HTMLElement {
 
   _syncSeekAccent(color) {
     (this._featureEls || []).forEach((el) => {
-      if (el.tagName?.toLowerCase() === "media-queue-seek-feature") {
+      const tag = el.tagName?.toLowerCase();
+      if (tag === "media-queue-seek-feature" || tag === "feishin-rating-favorite-feature") {
         el.style.setProperty("--mq-accent", color);
       }
     });
@@ -1762,7 +2004,7 @@ class MediaQueueCardEditor extends HTMLElement {
   _renderColorOptions() {
     const list = this.shadowRoot?.querySelector(".color-menu-list");
     if (!list) return;
-    const current = this._config?.color || this._config?.accent_mode || "auto";
+    const current = this._config?.color || "auto";
 
     list.innerHTML = "";
     COLOR_CHOICES.forEach((choice) => {
@@ -1779,7 +2021,6 @@ class MediaQueueCardEditor extends HTMLElement {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         const next = { ...this._config };
-        delete next.accent_mode;
         if (choice.value === "auto") {
           delete next.color;
         } else {
@@ -2249,20 +2490,9 @@ class MediaQueueCardEditor extends HTMLElement {
           features.splice(newIndex, 0, moved);
           this._emitConfig({ ...this._config, features });
         });
-
+      
       // 5. "+ Add feature" dropdown
       this._addFeatureForm = document.createElement("ha-form");
-      this._addFeatureForm.schema = [
-        {
-          name: "add_feature",
-          selector: {
-            select: {
-              mode: "dropdown",
-              options: AVAILABLE_FEATURES,
-            },
-          },
-        },
-      ];
       this._addFeatureForm.computeLabel = () => "Add feature";
       this._addFeatureForm.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
@@ -2287,10 +2517,24 @@ class MediaQueueCardEditor extends HTMLElement {
     this._interactionsForm.data = {
       tap_action: this._config?.tap_action?.action || "more-info",
     };
+    const isTargetFeishin = isFeishinPlayer(this._hass?.states?.[this._config?.entity]);
+        this._addFeatureForm.schema = [
+          {
+            name: "add_feature",
+            selector: {
+              select: {
+                mode: "dropdown",
+                options: AVAILABLE_FEATURES.filter(
+                  (f) => isTargetFeishin || !f.value.startsWith("custom:feishin-")
+                ),
+              },
+            },
+          },
+        ];
     this._addFeatureForm.data = { add_feature: "" };
 
     // Sync colour trigger, helper text & menu
-    const currentColor = this._config?.color || this._config?.accent_mode || "auto";
+    const currentColor = this._config?.color || "auto";
     const activeChoice =
       COLOR_CHOICES.find((c) => c.value === currentColor) || COLOR_CHOICES[0];
     this.shadowRoot.querySelector(".trigger-swatch").innerHTML = activeChoice.dot
@@ -2353,14 +2597,47 @@ if (!customElements.get("media-queue-card-editor")) {
   customElements.define("media-queue-card-editor", MediaQueueCardEditor);
 }
 
+if (!customElements.get("feishin-rating-favorite-feature")) {
+  customElements.define("feishin-rating-favorite-feature", FeishinRatingFavoriteFeature);
+}
+if (!customElements.get("feishin-playlist-feature")) {
+  customElements.define("feishin-playlist-feature", FeishinPlaylistFeature);
+}
+if (!customElements.get("feishin-search-feature")) {
+  customElements.define("feishin-search-feature", FeishinSearchFeature);
+}
+
 window.customCardFeatures = window.customCardFeatures || [];
-window.customCardFeatures.push({
-  type: "media-queue-seek-feature",
-  name: "Media Seek Bar",
-  supported: (stateObj) => stateObj?.entity_id?.startsWith("media_player."),
-  isSupported: (hass, context) => context?.entity_id?.startsWith("media_player."),
-  configurable: false,
-});
+window.customCardFeatures.push(
+  {
+    type: "media-queue-seek-feature",
+    name: "Media Seek Bar",
+    supported: (stateObj) => stateObj?.entity_id?.startsWith("media_player."),
+    isSupported: (hass, context) => context?.entity_id?.startsWith("media_player."),
+    configurable: false,
+  },
+  {
+    type: "feishin-rating-favorite-feature",
+    name: "Feishin Rating & Favourite",
+    supported: isFeishinPlayer,
+    isSupported: (hass, context) => isFeishinPlayer(hass?.states?.[context?.entity_id]),
+    configurable: false,
+  },
+  {
+    type: "feishin-playlist-feature",
+    name: "Feishin Playlist Selector",
+    supported: isFeishinPlayer,
+    isSupported: (hass, context) => isFeishinPlayer(hass?.states?.[context?.entity_id]),
+    configurable: false,
+  },
+  {
+    type: "feishin-search-feature",
+    name: "Feishin Search & Queue",
+    supported: isFeishinPlayer,
+    isSupported: (hass, context) => isFeishinPlayer(hass?.states?.[context?.entity_id]),
+    configurable: false,
+  }
+);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
