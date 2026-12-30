@@ -1538,27 +1538,6 @@ class MediaQueueCard extends HTMLElement {
             width: 100%;
           }
           .mq-features:empty { display: none; }
-          .np-top {
-            display: flex;
-            flex-direction: column;
-            gap: 14px;
-            min-width: 0;
-          }
-          .np-top.inline {
-            flex-direction: row;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-          }
-          .np-top.inline .np-hero {
-            flex: 1 1 0;
-            min-width: 0;
-          }
-          .np-top.inline .mq-inline-slot {
-            flex: 0 0 48%;
-            max-width: 48%;
-            min-width: 0;
-          }
           .mq-section {
             display: flex;
             flex-direction: column;
@@ -2350,29 +2329,9 @@ class MediaQueueCardEditor extends HTMLElement {
             width: 65%;
             opacity: 0.45;
           }
-          .pos-sub {
-            font-size: 11px;
-            line-height: 1.3;
-            color: var(--secondary-text-color);
-          }
-          .diag-bar {
-            height: 12px;
-            width: 80%;
-            border-radius: 4px;
-            background: var(--secondary-text-color);
-            opacity: 0.75;
-          }
-          .diag-bar.muted {
-            opacity: 0.4;
-          }
           .diag-bar.half {
             width: 42%;
             height: 14px;
-          }
-          .pos-card:disabled {
-            opacity: 0.45;
-            cursor: default;
-            pointer-events: none;
           }
           .feature-list {
             display: flex;
@@ -2495,34 +2454,6 @@ class MediaQueueCardEditor extends HTMLElement {
               </ha-sortable>
               <div class="add-feature-slot"></div>
             </div>
-            <div class="layout-section" style="margin-top: 14px;">
-              <div class="layout-heading">Features position</div>
-              <div class="layout-grid">
-                <button type="button" class="layout-card pos-card" data-pos="bottom">
-                  <div class="layout-card-top">
-                    <span class="layout-radio"></span>
-                    <span>Bottom</span>
-                  </div>
-                  <div class="pos-sub">Displays all features stacked</div>
-                  <div class="layout-diagram vertical">
-                    <div class="diag-bar"></div>
-                    <div class="diag-bar muted"></div>
-                  </div>
-                </button>
-                <button type="button" class="layout-card pos-card" data-pos="inline">
-                  <div class="layout-card-top">
-                    <span class="layout-radio"></span>
-                    <span>Inline</span>
-                  </div>
-                  <div class="pos-sub">Displays features in two columns, starting next to the name</div>
-                  <div class="layout-diagram">
-                    <div class="diag-bar half"></div>
-                    <div class="diag-bar half muted"></div>
-                  </div>
-                </button>
-              </div>
-              <div class="color-helper">Always displayed at the bottom if the content layout is vertical</div>
-            </div>
           </div>
         </ha-expansion-panel>
       `;
@@ -2637,21 +2568,6 @@ class MediaQueueCardEditor extends HTMLElement {
       });
       this.shadowRoot.querySelector(".add-feature-slot").appendChild(this._addFeatureForm);
 
-      // Features Position Selector Cards
-      this.shadowRoot.querySelectorAll(".pos-card").forEach((posBtn) => {
-        posBtn.addEventListener("click", () => {
-          const chosen = posBtn.dataset.pos;
-          const next = { ...this._config };
-          if (chosen === "bottom") {
-            delete next.features_position;
-          } else {
-            next.features_position = chosen;
-          }
-          this._emitConfig(next);
-          this._render();
-        });
-      });
-
       // Load native Home Assistant card-features-editor
       ensureTileFeaturesLoaded(this._hass, this._config?.entity)?.then(() => {
         if (!this._nativeFeaturesEl && customElements.get("hui-card-features-editor")) {
@@ -2722,16 +2638,12 @@ class MediaQueueCardEditor extends HTMLElement {
       !isVerticalLayout && this._config?.features_position === "inline"
         ? "inline"
         : "bottom";
-    this.shadowRoot.querySelectorAll(".pos-card").forEach((posBtn) => {
-      posBtn.disabled = isVerticalLayout;
-      posBtn.classList.toggle("selected", posBtn.dataset.pos === activePos);
-    });
 
     if (this._nativeFeaturesEl) {
       this._nativeFeaturesEl.hass = this._hass;
-      this._nativeFeaturesEl.stateObj = this._config?.entity
-        ? this._hass?.states?.[this._config.entity]
-        : undefined;
+      this._nativeFeaturesEl.context = {
+        entity_id: this._config?.entity || "",
+      };
       this._nativeFeaturesEl.features = Array.isArray(this._config?.features)
         ? this._config.features
         : [];
