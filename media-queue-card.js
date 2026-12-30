@@ -725,7 +725,30 @@ class MusicAssistantQueueProvider {
     }
   }
 
+  async _getMaConfigEntryId() {
+    if (this._maConfigEntryId) return this._maConfigEntryId;
+    const direct = this.hass?.entities?.[this.playerId]?.config_entry_id;
+    if (direct) {
+      this._maConfigEntryId = direct;
+      return direct;
+    }
+    try {
+      const entries = await this.hass.callWS({
+        type: "config_entries/get",
+        domain: "music_assistant",
+      });
+      const id = entries?.[0]?.entry_id || null;
+      if (id) this._maConfigEntryId = id;
+      return id;
+    } catch {
+      return null;
+    }
+  }
+
   async _resolveMissingArt(rawItems, mappedItems) {
+    const configEntryId = await this._getMaConfigEntryId();
+    if (!configEntryId) return false;
+
     let changed = false;
     for (let i = 0; i < mappedItems.length; i++) {
       const mapped = mappedItems[i];
@@ -749,9 +772,11 @@ class MusicAssistantQueueProvider {
           "music_assistant",
           "search",
           {
+            config_entry_id: configEntryId,
             name: mapped.title,
             artist: mapped.artist !== "Unknown Artist" ? mapped.artist : undefined,
             media_type: ["track"],
+            library_only: true,
             limit: 1,
           },
           undefined,
