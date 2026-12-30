@@ -2582,32 +2582,49 @@ class MediaQueueCardEditor extends HTMLElement {
     if (this._subElementConfig) {
       mainEditorEl.style.display = "none";
       subEditorSlot.style.display = "block";
-      if (!this._subEditorEl) {
-        const subEl = document.createElement("hui-sub-element-editor");
-        subEl.addEventListener("go-back", (ev) => {
-          ev.stopPropagation();
-          this._subElementConfig = null;
-          this._subEditorEl = null;
-          subEditorSlot.innerHTML = "";
-          this._render();
-        });
-        subEl.addEventListener("config-changed", (ev) => {
-          ev.stopPropagation();
-          const idx = this._subElementConfig.index;
-          const features = [...(this._config?.features || [])];
-          features[idx] = ev.detail.config;
-          this._subElementConfig = {
-            ...this._subElementConfig,
-            elementConfig: ev.detail.config,
-          };
-          this._emitConfig({ ...this._config, features });
-        });
-        subEditorSlot.appendChild(subEl);
-        this._subEditorEl = subEl;
-      }
-      this._subEditorEl.hass = this._hass;
-      this._subEditorEl.context = { entity_id: this._config?.entity || "" };
-      this._subEditorEl.setConfig(this._subElementConfig);
+      const mountSubEditor = async () => {
+        if (!customElements.get("hui-sub-element-editor")) {
+          const tileEl = await ensureTileFeaturesLoaded(this._hass, this._config?.entity);
+          if (tileEl?.constructor?.getConfigElement) {
+            const tileEditor = await tileEl.constructor.getConfigElement();
+            tileEditor.hass = this._hass;
+            tileEditor.setConfig({
+              type: "tile",
+              entity: this._config?.entity || "media_player.placeholder",
+              features: [{ type: "media-player-playback" }],
+            });
+          }
+          await customElements.whenDefined("hui-sub-element-editor");
+        }
+        if (!this._subElementConfig) return;
+        if (!this._subEditorEl) {
+          const subEl = document.createElement("hui-sub-element-editor");
+          subEl.addEventListener("go-back", (ev) => {
+            ev.stopPropagation();
+            this._subElementConfig = null;
+            this._subEditorEl = null;
+            subEditorSlot.innerHTML = "";
+            this._render();
+          });
+          subEl.addEventListener("config-changed", (ev) => {
+            ev.stopPropagation();
+            const idx = this._subElementConfig.index;
+            const features = [...(this._config?.features || [])];
+            features[idx] = ev.detail.config;
+            this._subElementConfig = {
+              ...this._subElementConfig,
+              elementConfig: ev.detail.config,
+            };
+            this._emitConfig({ ...this._config, features });
+          });
+          subEditorSlot.appendChild(subEl);
+          this._subEditorEl = subEl;
+        }
+        this._subEditorEl.hass = this._hass;
+        this._subEditorEl.context = { entity_id: this._config?.entity || "" };
+        this._subEditorEl.setConfig(this._subElementConfig);
+      };
+      mountSubEditor();
       return;
     }
 
