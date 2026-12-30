@@ -2006,6 +2006,23 @@ const TAP_ACTIONS = [
   { value: "none", label: "Nothing" },
 ];
 
+const getFeatureElementClass = (type) => {
+  if (!type) return null;
+  const tag = type.startsWith("custom:")
+    ? type.slice(7)
+    : `hui-${type}-card-feature`;
+  return customElements.get(tag) || null;
+};
+
+const isFeatureConfigurable = (type) => {
+  const cls = getFeatureElementClass(type);
+  if (!cls) return false;
+  return (
+    typeof cls.getConfigElement === "function" ||
+    typeof cls.getConfigForm === "function"
+  );
+};
+
 class MediaQueueCardEditor extends HTMLElement {
   setConfig(config) {
     this._config = { ...config };
@@ -2370,6 +2387,7 @@ class MediaQueueCardEditor extends HTMLElement {
             overflow: hidden;
             text-overflow: ellipsis;
           }
+          .edit-btn,
           .remove-btn {
             border: none;
             background: transparent;
@@ -2383,6 +2401,10 @@ class MediaQueueCardEditor extends HTMLElement {
           .remove-btn:hover {
             color: var(--error-color, #db4437);
             background: rgba(219, 68, 55, 0.12);
+          }
+          .edit-btn:hover {
+            color: var(--primary-color);
+            background: color-mix(in srgb, var(--primary-color) 14%, transparent);
           }
         </style>      
         <div class="main-editor">
@@ -2615,7 +2637,7 @@ class MediaQueueCardEditor extends HTMLElement {
       const currentFeat = features[idx] || this._subElementConfig.elementConfig || {};
       const featType = currentFeat.type;
 
-      if (!this._subFormEl || this._subFeatType !== featType) {
+      if (!this._subEditorInstance || this._subFeatType !== featType) {
         this._subFeatType = featType;
         subEditorSlot.innerHTML = `
           <div class="sub-header">
@@ -2629,96 +2651,63 @@ class MediaQueueCardEditor extends HTMLElement {
         subEditorSlot.querySelector(".sub-back-btn").addEventListener("click", (e) => {
           e.stopPropagation();
           this._subElementConfig = null;
-          this._subFormEl = null;
+          this._subEditorInstance = null;
           this._subFeatType = null;
           subEditorSlot.innerHTML = "";
           this._render();
         });
 
-        const form = document.createElement("ha-form");
-        if (featType === "media-player-playback") {
-          form.schema = [
-            { name: "custom_controls", selector: { boolean: {} } },
-            {
-              name: "controls",
-              selector: {
-                select: {
-                  multiple: true,
-                  mode: "list",
-                  options: [
-                    { value: "play_pause", label: "Play / Pause" },
-                    { value: "previous", label: "Previous" },
-                    { value: "next", label: "Next" },
-                    { value: "stop", label: "Stop" },
-                    { value: "repeat", label: "Repeat" },
-                    { value: "shuffle", label: "Shuffle" },
-                  ],
-                },
-              },
-            },
-            { name: "hide_disabled_controls", selector: { boolean: {} } },
-          ];
-          form.computeLabel = (s) =>
-            ({
-              custom_controls: "Customise controls",
-              controls: "Controls",
-              hide_disabled_controls: "Hide disabled controls",
-            }[s.name] || s.name);
-          form.computeHelper = (s) =>
-            s.name === "hide_disabled_controls"
-              ? "Hide controls that don't apply to the current state instead of showing them disabled"
-              : "";
-        } else if (featType === "media-player-volume-slider") {
-          form.schema = [{ name: "show_mute_button", selector: { boolean: {} } }];
-          form.computeLabel = () => "Show mute button";
-        } else {
-          form.schema = [];
-        }
+        const wrap = subEditorSlot.querySelector(".sub-form-wrap");
+        const mountDynamicEditor = async () => {
+          await ensureTileFeaturesLoaded(this._hass, this._config?.entity);
+          const FeatureClass = getFeatureElementClass(featType);
+          if (!FeatureClass || this._subFeatType !== featType) return;
 
-        form.addEventListener("value-changed", (ev) => {
-          ev.stopPropagation();
-          const val = ev.detail.value || {};
-          const updated = { type: featType };
-
-          if (featType === "media-player-playback") {
-            if (val.custom_controls) {
-              updated.controls =
-                Array.isArray(val.controls) && val.controls.length
-                  ? val.controls
-                  : ["previous", "play_pause", "next"];
-            }
-            if (val.hide_disabled_controls) {
-              updated.hide_disabled_controls = true;
-            }
-          } else if (featType === "media-player-volume-slider") {
-            if (val.show_mute_button) {
-              updated.show_mute_button = true;
-            }
+          let editorEl = null;
+          if (typeof FeatureClass.getConfigElement === "function") {
+            editorEl = await FeatureClass.getConfigElement();
+            editorEl.addEventListener("config-changed", (ev) => {
+              ev.stopPropagation();
+              const nextFeatures = [...(this._config?.features || [])];
+              nextFeatures[idx] = ev.detail.config;
+              this._emitConfig({ ...this._config, features: nextFeatures });
+              this._render();
+            });
+          } else if (typeof FeatureClass.getConfigForm === "function") {
+            const formCfg = await FeatureClass.getConfigForm();
+            editorEl = document.createElement("ha-form");
+            editorEl.schema = formCfg.schema || [];
+            if (formCfg.computeLabel) editorEl.computeLabel = formCfg.computeLabel;
+            if (formCfg.computeHelper) editorEl.computeHelper = formCfg.computeHelper;
+            editorEl.addEventListener("value-changed", (ev) => {
+              ev.stopPropagation();
+              const updated = { type: featType, ...ev.detail.value };
+              const nextFeatures = [...(this._config?.features || [])];
+              nextFeatures[idx] = updated;
+              this._emitConfig({ ...this._config, features: nextFeatures });
+              this._render();
+            });
           }
 
-          const nextFeatures = [...(this._config?.features || [])];
-          nextFeatures[idx] = updated;
-          this._emitConfig({ ...this._config, features: nextFeatures });
+          if (!editorEl || this._subFeatType !== featType) return;
+          wrap.innerHTML = "";
+          wrap.appendChild(editorEl);
+          this._subEditorInstance = editorEl;
           this._render();
-        });
+        };
 
-        subEditorSlot.querySelector(".sub-form-wrap").appendChild(form);
-        this._subFormEl = form;
+        mountDynamicEditor();
+        return;
       }
 
-      this._subFormEl.hass = this._hass;
-      if (featType === "media-player-playback") {
-        const hasCustom = Array.isArray(currentFeat.controls);
-        this._subFormEl.schema[1].hidden = !hasCustom;
-        this._subFormEl.data = {
-          custom_controls: hasCustom,
-          controls: hasCustom ? currentFeat.controls : ["previous", "play_pause", "next"],
-          hide_disabled_controls: Boolean(currentFeat.hide_disabled_controls),
-        };
-      } else if (featType === "media-player-volume-slider") {
-        this._subFormEl.data = {
-          show_mute_button: Boolean(currentFeat.show_mute_button),
-        };
+      if (this._subEditorInstance) {
+        this._subEditorInstance.hass = this._hass;
+        this._subEditorInstance.context = { entity_id: this._config?.entity || "" };
+        if (typeof this._subEditorInstance.setConfig === "function") {
+          this._subEditorInstance.setConfig(currentFeat);
+        } else {
+          this._subEditorInstance.data = currentFeat;
+        }
       }
       return;
     }
@@ -2804,15 +2793,27 @@ class MediaQueueCardEditor extends HTMLElement {
     features.forEach((feat, idx) => {
       const row = document.createElement("div");
       row.className = "feature-row";
+      const configurable = isFeatureConfigurable(feat.type);
       row.innerHTML = `
         <div class="drag-handle" title="Drag to reorder">
           <ha-icon icon="mdi:drag" style="--mdc-icon-size: 20px;"></ha-icon>
         </div>
         <span class="feature-name">${this._getFeatureLabel(feat.type)}</span>
+        ${
+          configurable
+            ? `<button class="edit-btn" type="button" title="Edit feature">
+                 <ha-icon icon="mdi:pencil-outline" style="--mdc-icon-size: 18px;"></ha-icon>
+               </button>`
+            : ""
+        }
         <button class="remove-btn" type="button" title="Remove feature">
           <ha-icon icon="mdi:delete-outline" style="--mdc-icon-size: 18px;"></ha-icon>
         </button>
       `;
+      row.querySelector(".edit-btn")?.addEventListener("click", () => {
+        this._subElementConfig = { index: idx, type: "feature", elementConfig: feat };
+        this._render();
+      });
       row.querySelector(".remove-btn").addEventListener("click", () => {
         const nextFeatures = features.filter((_, i) => i !== idx);
         const next = { ...this._config, features: nextFeatures };
