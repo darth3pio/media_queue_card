@@ -767,14 +767,19 @@ class MusicAssistantQueueProvider {
         continue;
       }
 
+      const primaryArtist =
+        mapped.artist && mapped.artist !== "Unknown Artist"
+          ? mapped.artist.split(/\s*[;/,&]\s*/)[0].trim()
+          : undefined;
+
       try {
-        const res = await this.hass.callService(
+        let res = await this.hass.callService(
           "music_assistant",
           "search",
           {
             config_entry_id: configEntryId,
             name: mapped.title,
-            artist: mapped.artist !== "Unknown Artist" ? mapped.artist : undefined,
+            ...(primaryArtist ? { artist: primaryArtist } : {}),
             media_type: ["track"],
             library_only: true,
             limit: 1,
@@ -783,7 +788,24 @@ class MusicAssistantQueueProvider {
           false,
           true
         );
-        const tracks = res?.response?.tracks || res?.tracks || [];
+        let tracks = res?.response?.tracks || res?.tracks || [];
+        if (!tracks.length && primaryArtist) {
+          res = await this.hass.callService(
+            "music_assistant",
+            "search",
+            {
+              config_entry_id: configEntryId,
+              name: mapped.title,
+              media_type: ["track"],
+              library_only: true,
+              limit: 1,
+            },
+            undefined,
+            false,
+            true
+          );
+          tracks = res?.response?.tracks || res?.tracks || [];
+        }
         const img = this._extractImage(tracks[0], tracks[0]);
         maArtCache.set(cacheKey, img || "");
         if (img) {
