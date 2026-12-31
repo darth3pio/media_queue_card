@@ -1170,6 +1170,17 @@ class GenericPlayerProvider {
   }
 }
 
+const getConfiguredEntities = (config) => {
+  if (!config) return [];
+  const list = Array.isArray(config.entities)
+    ? config.entities.filter(Boolean)
+    : [];
+  if (config.entity && !list.includes(config.entity)) {
+    return [config.entity, ...list];
+  }
+  return list.length ? list : config.entity ? [config.entity] : [];
+};
+
 class MediaQueueCard extends HTMLElement {
   static getStubConfig(hass) {
     const players = Object.keys(hass?.states || {}).filter((id) =>
@@ -1197,10 +1208,40 @@ class MediaQueueCard extends HTMLElement {
   }
 
   setConfig(config) {
-    if (!config.entity) {
-      throw new Error("Please define a media_player entity");
+    const list = getConfiguredEntities(config);
+    if (!list.length) {
+      throw new Error("Please define at least one media_player entity");
     }
     this._config = config;
+    if (
+      typeof this._activePlayerIndex !== "number" ||
+      this._activePlayerIndex >= list.length
+    ) {
+      this._activePlayerIndex = 0;
+    }
+  }
+
+  _getActiveEntityId() {
+    const list = getConfiguredEntities(this._config);
+    if (!list.length) return "";
+    const idx = Math.max(0, Math.min(this._activePlayerIndex || 0, list.length - 1));
+    return list[idx];
+  }
+
+  _cyclePlayer(delta) {
+    const list = getConfiguredEntities(this._config);
+    if (list.length <= 1) return;
+    this._activePlayerIndex =
+      ((this._activePlayerIndex || 0) + delta + list.length) % list.length;
+    this._stagedItems = null;
+    this._removedUids = null;
+    this._lastQueueFetchSig = null;
+    this._lastSignature = null;
+    this._lastFeatSig = null;
+    this._lastArt = "";
+    this._extractedAccent = null;
+    this._resetClearBtn();
+    this._render();
   }
 
   set hass(hass) {
@@ -1275,7 +1316,7 @@ class MediaQueueCard extends HTMLElement {
   }
 
   async _playTrack(item) {
-    const stateObj = this._hass?.states[this._config.entity];
+    const stateObj = this._hass?.states[this._getActiveEntityId()];
     if (!stateObj) return;
     try {
       await this._getProvider(stateObj).playItem(item);
@@ -1300,7 +1341,7 @@ class MediaQueueCard extends HTMLElement {
     }
 
     this._resetClearBtn();
-    const stateObj = this._hass?.states[this._config.entity];
+    const stateObj = this._hass?.states[this._getActiveEntityId()];
     if (!stateObj) return;
     await this._getProvider(stateObj).clearQueue();
     this._lastQueueFetchSig = null;
@@ -1348,7 +1389,7 @@ class MediaQueueCard extends HTMLElement {
 
   async _saveEdits() {
     if (!this._stagedItems || this._saving) return;
-    const stateObj = this._hass?.states[this._config.entity];
+    const stateObj = this._hass?.states[this._getActiveEntityId()];
     if (!stateObj) return;
 
     this._saving = true;
@@ -1375,18 +1416,19 @@ class MediaQueueCard extends HTMLElement {
   }
 
   _openMoreInfo() {
-    if (!this._config?.entity) return;
+    const entityId = this._getActiveEntityId();
+    if (!entityId) return;
     const action = this._config?.tap_action?.action || "more-info";
     if (action === "none") return;
     if (action === "toggle") {
       this._hass.callService("media_player", "media_play_pause", {
-        entity_id: this._config.entity,
+        entity_id: entityId,
       });
       return;
     }
     this.dispatchEvent(
       new CustomEvent("hass-more-info", {
-        detail: { entityId: this._config.entity },
+        detail: { entityId },
         bubbles: true,
         composed: true,
       })
@@ -1395,10 +1437,11 @@ class MediaQueueCard extends HTMLElement {
 
   _render() {
     if (!this._hass || !this._config) return;
-    const stateObj = this._hass.states[this._config.entity];
+    const activeEntityId = this._getActiveEntityId();
+    const stateObj = this._hass.states[activeEntityId];
     if (!stateObj) return;
 
-    ensureTileFeaturesLoaded(this._hass, this._config.entity)?.then(() => {
+    ensureTileFeaturesLoaded(this._hass, activeEntityId)?.then(() => {
       if (!this._helpersReady) {
         this._helpersReady = true;
         this._render();
@@ -1460,6 +1503,48 @@ class MediaQueueCard extends HTMLElement {
               var(--ha-card-background, var(--card-background-color));
           }ha-card.no-action {
             cursor: default;
+          }
+          .mq-player-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid var(--divider-color);
+          }
+          .mq-player-name {
+            flex: 1 1 0;
+            min-width: 0;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--mq-accent, var(--primary-color));
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .mq-player-nav {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+          }
+          .mq-nav-btn {
+            width: 28px;
+            height: 28px;
+            border: none;
+            border-radius: 50%;
+            background: transparent;
+            color: var(--secondary-text-color);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            transition: background 0.15s ease, color 0.15s ease;
+          }
+          .mq-nav-btn:hover {
+            color: var(--primary-text-color);
+            background: rgba(150, 150, 150, 0.14);
           }
           .np-hero {
             display: flex;
@@ -1722,7 +1807,18 @@ class MediaQueueCard extends HTMLElement {
           .mq-save:disabled { opacity: 0.45; cursor: default; }
         </style>
         <ha-card>
-          <ha-ripple></ha-ripple>          
+          <ha-ripple></ha-ripple>
+            <div class="mq-player-bar" style="display: none;">
+              <span class="mq-player-name"></span>
+              <div class="mq-player-nav">
+                <button type="button" class="mq-nav-btn mq-prev-player" title="Previous speaker">
+                  <ha-icon icon="mdi:chevron-left" style="--mdc-icon-size: 20px;"></ha-icon>
+                </button>
+                <button type="button" class="mq-nav-btn mq-next-player" title="Next speaker">
+                  <ha-icon icon="mdi:chevron-right" style="--mdc-icon-size: 20px;"></ha-icon>
+                </button>
+              </div>
+            </div>          
             <div class="np-hero">
               <div class="np-art-wrap">
                 <img class="np-art" alt="" style="display: none;" />
@@ -1757,6 +1853,14 @@ class MediaQueueCard extends HTMLElement {
       `;
 
       this._cardEl = this.shadowRoot.querySelector("ha-card");
+      this._playerBarEl = this.shadowRoot.querySelector(".mq-player-bar");
+      this._playerNameEl = this.shadowRoot.querySelector(".mq-player-name");
+      this.shadowRoot
+        .querySelector(".mq-prev-player")
+        .addEventListener("click", () => this._cyclePlayer(-1));
+      this.shadowRoot
+        .querySelector(".mq-next-player")
+        .addEventListener("click", () => this._cyclePlayer(1));
       this._artEl = this.shadowRoot.querySelector(".np-art");
       this._fallbackEl = this.shadowRoot.querySelector(".np-art-fallback");
       this._sourceEl = this.shadowRoot.querySelector(".np-source");
@@ -1773,7 +1877,11 @@ class MediaQueueCard extends HTMLElement {
       this._saveBtn = this.shadowRoot.querySelector(".mq-save");
       this._cardEl.addEventListener("click", (e) => {
         const path = e.composedPath();
-        if (path.includes(this._featuresEl) || path.includes(this._sectionEl)) {
+        if (
+          path.includes(this._playerBarEl) ||
+          path.includes(this._featuresEl) ||
+          path.includes(this._sectionEl)
+        ) {
           return;
         }
         this._openMoreInfo();
@@ -1788,6 +1896,7 @@ class MediaQueueCard extends HTMLElement {
               (this._config?.tap_action?.action || "more-info") !== "none";
             const path = e.composedPath();
             const inInteractiveZone =
+              path.includes(this._playerBarEl) ||
               path.includes(this._featuresEl) ||
               path.includes(this._sectionEl);
             ripple.disabled = !hasTapAction || inInteractiveZone;
@@ -1808,6 +1917,13 @@ class MediaQueueCard extends HTMLElement {
         .querySelector(".mq-cancel")
         .addEventListener("click", () => this._cancelEdits());
       this._saveBtn.addEventListener("click", () => this._saveEdits());
+    }
+
+    const allEntities = getConfiguredEntities(this._config);
+    const hasMultiple = allEntities.length > 1;
+    this._playerBarEl.style.display = hasMultiple ? "flex" : "none";
+    if (hasMultiple) {
+      this._playerNameEl.textContent = attrs.friendly_name || activeEntityId;
     }
 
     this._sourceEl.textContent = isRadio
@@ -1887,7 +2003,7 @@ class MediaQueueCard extends HTMLElement {
       });
     }
 
-    const context = { entity_id: this._config.entity };
+    const context = { entity_id: activeEntityId };
     (this._featureEls || []).forEach((el) => {
       el.context = context;
       el.stateObj = stateObj;
@@ -2529,19 +2645,34 @@ class MediaQueueCardEditor extends HTMLElement {
         <div class="sub-editor-slot" style="display: none;"></div>
       `;
 
-      // 1. Top Entity Picker
+      // 1. Speakers / Players Picker
       this._entityForm = document.createElement("ha-form");
       this._entityForm.schema = [
         {
-          name: "entity",
+          name: "entities",
           required: true,
-          selector: { entity: { domain: "media_player" } },
+          selector: { entity: { domain: "media_player", multiple: true } },
         },
       ];
-      this._entityForm.computeLabel = () => "Entity";
+      this._entityForm.computeLabel = () => "Speakers / Players";
       this._entityForm.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
-        this._emitConfig({ ...this._config, ...ev.detail.value });
+        const selected = Array.isArray(ev.detail.value?.entities)
+          ? ev.detail.value.entities
+          : [];
+        const next = { ...this._config };
+        if (selected.length <= 1) {
+          delete next.entities;
+          if (selected[0]) {
+            next.entity = selected[0];
+          } else {
+            delete next.entity;
+          }
+        } else {
+          next.entities = selected;
+          next.entity = selected[0];
+        }
+        this._emitConfig(next);
       });
 
       const mainEl = this.shadowRoot.querySelector(".main-editor");
@@ -2805,25 +2936,28 @@ class MediaQueueCardEditor extends HTMLElement {
       this._addFeatureForm.hass = this._hass;
     }
 
-    this._entityForm.data = { entity: this._config?.entity || "" };
+    const configuredList = getConfiguredEntities(this._config);
+    this._entityForm.data = { entities: configuredList };
     this._nameForm.data = { name: this._config?.name || "" };
     this._interactionsForm.data = {
       tap_action: this._config?.tap_action?.action || "more-info",
     };
-    const isTargetFeishin = isFeishinPlayer(this._hass?.states?.[this._config?.entity]);
-        this._addFeatureForm.schema = [
-          {
-            name: "add_feature",
-            selector: {
-              select: {
-                mode: "dropdown",
-                options: AVAILABLE_FEATURES.filter(
-                  (f) => isTargetFeishin || !f.value.startsWith("custom:feishin-")
-                ),
-              },
-            },
+    const isTargetFeishin = configuredList.some((id) =>
+      isFeishinPlayer(this._hass?.states?.[id])
+    );
+    this._addFeatureForm.schema = [
+      {
+        name: "add_feature",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: AVAILABLE_FEATURES.filter(
+              (f) => isTargetFeishin || !f.value.startsWith("custom:feishin-")
+            ),
           },
-        ];
+        },
+      },
+    ];
     this._addFeatureForm.data = { add_feature: "" };
 
     // Sync colour trigger, helper text & menu
