@@ -1060,15 +1060,29 @@ class MusicAssistantQueueProvider {
     return changed;
   }
 
+  _formatMassQueueError(err, fallback) {
+    const msg = err?.message || "";
+    if (msg.includes("runtime_data")) {
+      return "Enable Music Assistant Queue Actions to edit queue.";
+    }
+    return msg || fallback;
+  }
+
   async playItem(item) {
     if (this.hasMassQueue && this.hass.services.mass_queue.play_queue_item) {
-      await this.hass.callService(
-        "mass_queue",
-        "play_queue_item",
-        { entity: this.playerId, queue_item_id: item.uid },
-        undefined,
-        false
-      );
+      try {
+        await this.hass.callService(
+          "mass_queue",
+          "play_queue_item",
+          { entity: this.playerId, queue_item_id: item.uid },
+          undefined,
+          false
+        );
+      } catch (err) {
+        throw new Error(
+          this._formatMassQueueError(err, "Unable to play selected track.")
+        );
+      }
     }
   }
 
@@ -1096,9 +1110,10 @@ class MusicAssistantQueueProvider {
           );
           working = working.filter((x) => x.uid !== uid);
         } catch (err) {
-          lastError =
-            err?.message ||
-            "Some tracks cannot be removed (already played, playing, or up next).";
+          lastError = this._formatMassQueueError(
+            err,
+            "Some tracks cannot be removed (already played, playing, or up next)."
+          );
         }
       }
     }
@@ -1135,9 +1150,10 @@ class MusicAssistantQueueProvider {
           working.splice(currentIdx, 0, moved);
         }
       } catch (err) {
-        lastError =
-          err?.message ||
-          "Some tracks cannot be moved (already played, playing, or up next).";
+        lastError = this._formatMassQueueError(
+          err,
+          "Some tracks cannot be moved (already played, playing, or up next)."
+        );
       }
     }
 
@@ -2101,31 +2117,6 @@ class MediaQueueCardEditor extends HTMLElement {
             flex-direction: column;
             gap: 16px;
           }
-          .sub-header {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding-bottom: 12px;
-            margin-bottom: 14px;
-            border-bottom: 1px solid var(--divider-color, rgba(255, 255, 255, 0.14));
-            font-size: 16px;
-            font-weight: 500;
-            color: var(--primary-text-color);
-          }
-          .sub-back-btn {
-            border: none;
-            background: transparent;
-            color: var(--primary-text-color);
-            cursor: pointer;
-            padding: 6px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            border-radius: 50%;
-          }
-          .sub-back-btn:hover {
-            background: rgba(150, 150, 150, 0.14);
-          }
           ha-expansion-panel {
             --expansion-panel-summary-padding: 0 16px;
             --expansion-panel-content-padding: 0;
@@ -2630,85 +2621,61 @@ class MediaQueueCardEditor extends HTMLElement {
       mainEditorEl.style.display = "none";
       subEditorSlot.style.display = "block";
 
-      const idx = this._subElementConfig.index;
-      const features = Array.isArray(this._config?.features)
-        ? this._config.features
-        : [];
-      const currentFeat = features[idx] || this._subElementConfig.elementConfig || {};
-      const featType = currentFeat.type;
-
-      if (!this._subEditorInstance || this._subFeatType !== featType) {
-        this._subFeatType = featType;
-        subEditorSlot.innerHTML = `
-          <div class="sub-header">
-            <button type="button" class="sub-back-btn" title="Back">
-              <ha-icon icon="mdi:chevron-left"></ha-icon>
-            </button>
-            <span>Feature editor</span>
-          </div>
-          <div class="sub-form-wrap"></div>
-        `;
-        subEditorSlot.querySelector(".sub-back-btn").addEventListener("click", (e) => {
-          e.stopPropagation();
-          this._subElementConfig = null;
-          this._subEditorInstance = null;
-          this._subFeatType = null;
-          subEditorSlot.innerHTML = "";
-          this._render();
-        });
-
-        const wrap = subEditorSlot.querySelector(".sub-form-wrap");
-        const mountDynamicEditor = async () => {
-          await ensureTileFeaturesLoaded(this._hass, this._config?.entity);
-          const FeatureClass = getFeatureElementClass(featType);
-          if (!FeatureClass || this._subFeatType !== featType) return;
-
-          let editorEl = null;
-          if (typeof FeatureClass.getConfigElement === "function") {
-            editorEl = await FeatureClass.getConfigElement();
-            editorEl.addEventListener("config-changed", (ev) => {
-              ev.stopPropagation();
-              const nextFeatures = [...(this._config?.features || [])];
-              nextFeatures[idx] = ev.detail.config;
-              this._emitConfig({ ...this._config, features: nextFeatures });
-              this._render();
+      const mountNativeSubEditor = async () => {
+        if (!customElements.get("hui-sub-element-editor")) {
+          const helpers = await window.loadCardHelpers?.();
+          const tileEl = await helpers?.createCardElement({
+            type: "tile",
+            entity: this._config?.entity || "media_player.placeholder",
+            features: [{ type: "media-player-playback" }],
+          });
+          const tileEditor = await tileEl?.constructor?.getConfigElement?.();
+          if (tileEditor) {
+            tileEditor.hass = this._hass;
+            tileEditor.setConfig({
+              type: "tile",
+              entity: this._config?.entity || "media_player.placeholder",
+              features: [{ type: "media-player-playback" }],
             });
-          } else if (typeof FeatureClass.getConfigForm === "function") {
-            const formCfg = await FeatureClass.getConfigForm();
-            editorEl = document.createElement("ha-form");
-            editorEl.schema = formCfg.schema || [];
-            if (formCfg.computeLabel) editorEl.computeLabel = formCfg.computeLabel;
-            if (formCfg.computeHelper) editorEl.computeHelper = formCfg.computeHelper;
-            editorEl.addEventListener("value-changed", (ev) => {
-              ev.stopPropagation();
-              const updated = { type: featType, ...ev.detail.value };
-              const nextFeatures = [...(this._config?.features || [])];
-              nextFeatures[idx] = updated;
-              this._emitConfig({ ...this._config, features: nextFeatures });
-              this._render();
-            });
+            tileEditor.dispatchEvent(
+              new CustomEvent("edit-detail-element", {
+                detail: { subElementConfig: this._subElementConfig },
+              })
+            );
           }
-
-          if (!editorEl || this._subFeatType !== featType) return;
-          wrap.innerHTML = "";
-          wrap.appendChild(editorEl);
-          this._subEditorInstance = editorEl;
-          this._render();
-        };
-
-        mountDynamicEditor();
-        return;
-      }
-
-      if (this._subEditorInstance) {
-        this._subEditorInstance.hass = this._hass;
-        this._subEditorInstance.context = { entity_id: this._config?.entity || "" };
-        if (typeof this._subEditorInstance.setConfig === "function") {
-          this._subEditorInstance.setConfig(currentFeat);
-        } else {
-          this._subEditorInstance.data = currentFeat;
+          await customElements.whenDefined("hui-sub-element-editor");
         }
-      }
+
+        if (!this._subElementConfig) return;
+        if (!this._subEditorEl) {
+          const subEl = document.createElement("hui-sub-element-editor");
+          subEl.addEventListener("go-back", (ev) => {
+            ev.stopPropagation();
+            this._subElementConfig = null;
+            this._subEditorEl = null;
+            subEditorSlot.innerHTML = "";
+            this._render();
+          });
+          subEl.addEventListener("config-changed", (ev) => {
+            ev.stopPropagation();
+            const idx = this._subElementConfig.index;
+            const features = [...(this._config?.features || [])];
+            features[idx] = ev.detail.config;
+            this._subElementConfig = {
+              ...this._subElementConfig,
+              elementConfig: ev.detail.config,
+            };
+            this._emitConfig({ ...this._config, features });
+          });
+          subEditorSlot.appendChild(subEl);
+          this._subEditorEl = subEl;
+        }
+        this._subEditorEl.hass = this._hass;
+        this._subEditorEl.context = { entity_id: this._config?.entity || "" };
+        this._subEditorEl.setConfig(this._subElementConfig);
+      };
+
+      mountNativeSubEditor();
       return;
     }
 
