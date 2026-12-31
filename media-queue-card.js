@@ -289,7 +289,7 @@ class MediaQueueSeekFeature extends BaseMediaFeature {
             width: 100%;
             height: var(--feature-height, 42px);
             border-radius: var(--feature-border-radius, 12px);
-            background: var(--secondary-background-color);
+            background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
             box-sizing: border-box;
             padding: 0 12px;
             gap: 10px;
