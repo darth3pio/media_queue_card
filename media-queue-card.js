@@ -208,6 +208,13 @@ const BASE_FEATURE_STYLES = `
     background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
     box-sizing: border-box;
   }
+  .seek-pill {
+    padding: 0 12px;
+    gap: 10px;
+    position: relative;
+    user-select: none;
+    touch-action: none;
+  }
   .disabled { opacity: 0.45; pointer-events: none; }
 `;
 
