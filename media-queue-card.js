@@ -501,7 +501,7 @@ class FeishinRatingFavoriteFeature extends BaseMediaFeature {
       this.shadowRoot.innerHTML = `
         <style>
           ${BASE_FEATURE_STYLES}
-          .row { display: flex; gap: 6px; width: 100%; height: var(--feature-height, 42px); }
+          .row { display: flex; gap: var(--feature-button-spacing, 10px); width: 100%; height: var(--feature-height, 42px); }
           .stars-pill { flex: 1 1 0; min-width: 0; justify-content: space-between; padding: 0 4px; }
           .star-btn {
             flex: 1 1 0; min-width: 0; height: 100%; background: none; border: none; padding: 0;
@@ -535,7 +535,10 @@ class FeishinRatingFavoriteFeature extends BaseMediaFeature {
       const bar = this.shadowRoot.querySelector(".stars-pill");
       this.shadowRoot.querySelectorAll(".star-btn").forEach((btn) => {
         const starVal = Number(btn.dataset.star);
-        btn.addEventListener("mouseenter", () => this._paintStars(starVal, true));
+        btn.addEventListener("mouseenter", () => {
+          this._hoverRating = starVal;
+          this._paintStars(starVal, true);
+        });
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
           const newRating = starVal === this._currentRating ? 0 : starVal;
@@ -545,7 +548,10 @@ class FeishinRatingFavoriteFeature extends BaseMediaFeature {
           if (numEntity) this._hass.callService("number", "set_value", { entity_id: numEntity, value: newRating });
         });
       });
-      bar.addEventListener("mouseleave", () => this._paintStars(this._currentRating, false));
+      bar.addEventListener("mouseleave", () => {
+        this._hoverRating = null;
+        this._paintStars(this._currentRating, false);
+      });
       this.shadowRoot.querySelector(".fav-btn").addEventListener("click", (e) => {
         e.stopPropagation();
         const swEntity = findSiblingEntity(this._hass, this._getStateObj()?.entity_id, "switch", "_favorite");
@@ -569,6 +575,12 @@ class FeishinRatingFavoriteFeature extends BaseMediaFeature {
       btn.querySelector("ha-icon").setAttribute("icon", isLit ? "mdi:star" : "mdi:star-outline");
     });
   }
+
+  if (this._hoverRating != null) {
+      this._paintStars(this._hoverRating, true);
+    } else {
+      this._paintStars(this._currentRating, false);
+    }
 }
 
 class FeishinPlaylistFeature extends BaseMediaFeature {
