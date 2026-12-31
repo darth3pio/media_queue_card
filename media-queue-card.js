@@ -2985,9 +2985,12 @@ class MediaQueueCardEditor extends HTMLElement {
         : "bottom";
 
     if (this._nativeFeaturesEl) {
+      const feishinEntity = configuredList.find((id) =>
+        isFeishinPlayer(this._hass?.states?.[id])
+      );
       this._nativeFeaturesEl.hass = this._hass;
       this._nativeFeaturesEl.context = {
-        entity_id: this._config?.entity || "",
+        entity_id: feishinEntity || configuredList[0] || this._config?.entity || "",
       };
       this._nativeFeaturesEl.features = Array.isArray(this._config?.features)
         ? this._config.features
