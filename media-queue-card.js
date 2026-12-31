@@ -586,40 +586,76 @@ class FeishinRatingFavoriteFeature extends BaseMediaFeature {
 class FeishinPlaylistFeature extends BaseMediaFeature {
   static getStubConfig() { return { type: "custom:feishin-playlist-feature" }; }
 
+  _getPlaylistSelectId() {
+    const playerId = this._getStateObj()?.entity_id;
+    if (!playerId || !this._hass) return null;
+    return (
+      findSiblingEntity(this._hass, playerId, "select", "_playlist") ||
+      findSiblingEntity(this._hass, playerId, "select", "_play_playlist") ||
+      null
+    );
+  }
+
   _render() {
     if (!this._hass) return;
     const stateObj = this._getStateObj();
     if (!stateObj) return;
 
-    const playlists = stateObj.attributes?.playlists || [];
-    const serialized = JSON.stringify(playlists);
+    const attrPlaylists = Array.isArray(stateObj.attributes?.playlists)
+      ? stateObj.attributes.playlists
+      : [];
+    const selectEntityId = !attrPlaylists.length ? this._getPlaylistSelectId() : null;
+    const selectOptions = selectEntityId
+      ? (this._hass.states[selectEntityId]?.attributes?.options || []).filter(Boolean)
+      : [];
+
+    const items = attrPlaylists.length
+      ? attrPlaylists.map((p) => ({ value: p.id, label: p.name }))
+      : selectOptions.map((opt) => ({ value: opt, label: opt }));
+
+    const serialized = JSON.stringify({ items, useSelect: Boolean(selectEntityId) });
 
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
       this.shadowRoot.innerHTML = `
         <style>
           ${BASE_FEATURE_STYLES}
+          .select-wrap { position: relative; width: 100%; display: flex; align-items: center; }
           select {
             appearance: none; -webkit-appearance: none; border: none; padding: 0 36px 0 14px;
             color: var(--primary-text-color); font-family: inherit; font-size: 13px; font-weight: 500;
             cursor: pointer; outline: none;
-            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://w3.org' viewBox='0 0 24 24' fill='%239e9e9e'><path d='M7.41 8.58L12 13.17l4.59-4.59L18 10l-6 6-6-6 1.41-1.42Z'/></svg>");
-            background-repeat: no-repeat; background-position: right 10px center; background-size: 20px;
+          }
+          .chevron {
+            position: absolute; right: 10px; pointer-events: none;
+            color: var(--secondary-text-color); --mdc-icon-size: 20px;
           }
         </style>
-        <select class="pill" aria-label="Play Feishin Playlist"></select>
+        <div class="select-wrap">
+          <select class="pill" aria-label="Play Feishin Playlist"></select>
+          <ha-icon class="chevron" icon="mdi:chevron-down"></ha-icon>
+        </div>
       `;
       const selectEl = this.shadowRoot.querySelector("select");
       selectEl.addEventListener("click", (e) => e.stopPropagation());
       selectEl.addEventListener("change", (e) => {
         e.stopPropagation();
-        if (!e.target.value) return;
-        this._hass.callService("feishin", "play_media", {
-          entity_id: this._getStateObj()?.entity_id,
-          media_type: "playlist",
-          media_id: e.target.value,
-          play_type: "now",
-        });
+        const chosen = e.target.value;
+        if (!chosen) return;
+        const targetSelect = this._getPlaylistSelectId();
+        if (!Array.isArray(this._getStateObj()?.attributes?.playlists) && targetSelect) {
+          this._hass.callService("select", "select_option", {
+            entity_id: targetSelect,
+            option: chosen,
+          });
+        } else {
+          this._hass.callService("feishin", "play_media", {
+            entity_id: this._getStateObj()?.entity_id,
+            media_type: "playlist",
+            media_id: chosen,
+            play_type: "now",
+          });
+        }
         selectEl.value = "";
       });
     }
@@ -628,7 +664,7 @@ class FeishinPlaylistFeature extends BaseMediaFeature {
       this._lastPlaylists = serialized;
       this.shadowRoot.querySelector("select").innerHTML =
         `<option value="">Play playlist...</option>` +
-        playlists.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+        items.map((p) => `<option value="${p.value}">${p.label}</option>`).join("");
     }
   }
 }
@@ -649,8 +685,8 @@ class FeishinSearchFeature extends BaseMediaFeature {
       this.shadowRoot.innerHTML = `
         <style>
           ${BASE_FEATURE_STYLES}
-          .wrap { display: flex; flex-direction: column; gap: 6px; width: 100%; }
-          .row { display: flex; gap: 6px; height: var(--feature-height, 42px); }
+          .wrap { display: flex; flex-direction: column; gap: var(--feature-gap, 12px); width: 100%; }
+          .row { display: flex; gap: var(--feature-button-spacing, 10px); height: var(--feature-height, 42px); }
           input, select {
             flex: 1 1 0; min-width: 0; border: none; padding: 0 12px;
             color: var(--primary-text-color); font-family: inherit; font-size: 13px; outline: none;
