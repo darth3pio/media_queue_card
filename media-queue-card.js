@@ -565,6 +565,12 @@ class FeishinRatingFavoriteFeature extends BaseMediaFeature {
     favBtn.classList.toggle("active", isFav);
     favBtn.querySelector("ha-icon").setAttribute("icon", isFav ? "mdi:heart" : "mdi:heart-outline");
     this._paintStars(this._currentRating, false);
+
+    if (this._hoverRating != null) {
+      this._paintStars(this._hoverRating, true);
+    } else {
+      this._paintStars(this._currentRating, false);
+    }
   }
 
   _paintStars(targetRating, isPreview) {
@@ -575,12 +581,6 @@ class FeishinRatingFavoriteFeature extends BaseMediaFeature {
       btn.querySelector("ha-icon").setAttribute("icon", isLit ? "mdi:star" : "mdi:star-outline");
     });
   }
-
-  if (this._hoverRating != null) {
-      this._paintStars(this._hoverRating, true);
-    } else {
-      this._paintStars(this._currentRating, false);
-    }
 }
 
 class FeishinPlaylistFeature extends BaseMediaFeature {
