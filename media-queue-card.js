@@ -205,7 +205,7 @@ const BASE_FEATURE_STYLES = `
     width: 100%;
     height: var(--feature-height, 42px);
     border-radius: var(--feature-border-radius, 12px);
-    background: var(--secondary-background-color);
+    background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
     box-sizing: border-box;
   }
   .disabled { opacity: 0.45; pointer-events: none; }
@@ -626,6 +626,10 @@ class FeishinPlaylistFeature extends BaseMediaFeature {
             color: var(--primary-text-color); font-family: inherit; font-size: 13px; font-weight: 500;
             cursor: pointer; outline: none;
           }
+          select option {
+            background: var(--card-background-color, #1c1c1c);
+            color: var(--primary-text-color);
+          }
           .chevron {
             position: absolute; right: 10px; pointer-events: none;
             color: var(--secondary-text-color); --mdc-icon-size: 20px;
@@ -695,6 +699,10 @@ class FeishinSearchFeature extends BaseMediaFeature {
             appearance: none; -webkit-appearance: none; padding-right: 30px;
             background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://w3.org' viewBox='0 0 24 24' fill='%239e9e9e'><path d='M7.41 8.58L12 13.17l4.59-4.59L18 10l-6 6-6-6 1.41-1.42Z'/></svg>");
             background-repeat: no-repeat; background-position: right 8px center; background-size: 18px;
+          }
+          select option {
+            background: var(--card-background-color, #1c1c1c);
+            color: var(--primary-text-color);
           }
           .icon-btn {
             width: var(--feature-height, 42px); height: var(--feature-height, 42px); border: none;
