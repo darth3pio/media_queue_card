@@ -1643,7 +1643,9 @@ class MediaQueueCard extends HTMLElement {
         (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
     const album = isRadio ? "" : attrs.media_album_name || "";
     let artUrl = attrs.entity_picture || attrs.media_image_url || "";
-    if (this._config?.ma_url && artUrl.includes("/imageproxy/")) {
+    if (artUrl.startsWith("/")) {
+      artUrl = this._hass?.hassUrl ? this._hass.hassUrl(artUrl) : artUrl;
+    } else if (this._config?.ma_url && artUrl.includes("/imageproxy/")) {
       artUrl = rewriteMaImageUrl(artUrl, this._config.ma_url, this._config.ma_token);
     } else {
       const isPrivateHttp =
