@@ -908,9 +908,11 @@ class MusicAssistantQueueProvider {
       media?.metadata?.images?.[0] ||
       media?.album?.metadata?.images?.[0] ||
       media?.album?.discart_image;
-    if (!img) return null;
-    if (typeof img === "string") return img || null;
-    return img.path || img.url || null;
+    let url = !img ? null : typeof img === "string" ? img : img.path || img.url || null;
+    if (url && url.includes("/imageproxy/") && url.includes("size=0")) {
+      url = url.replace("size=0", "size=256");
+    }
+    return url;
   }
 
   _mapCoreMaItem(item, isCurrent = false, queueNumber = null, locked = false) {
@@ -986,7 +988,7 @@ class MusicAssistantQueueProvider {
               absIdx + 1,
               isLocked
             );
-            if (mapped && !mapped.art && isCurrent) {
+            if (mapped && isCurrent && activePicture) {
               mapped.art = activePicture;
             }
             return mapped;
@@ -1498,30 +1500,14 @@ class MediaQueueCard extends HTMLElement {
     );
   }
 
-  async _loadThumbnailViaWS(entityId, expectedArtUrl) {
-    if (!this._hass || !entityId) return;
-    try {
-      const res = await this._hass.callWS({
-        type: "media_player_thumbnail",
-        entity_id: entityId,
-      });
-      if (!res?.content || this._lastArt !== expectedArtUrl) return;
-      const dataUrl = `data:${res.content_type || "image/jpeg"};base64,${res.content}`;
-      this._artEl.src = dataUrl;
-
-      const accentMode = this._config?.color || "auto";
-      if (accentMode === "auto" || accentMode === "album") {
-        const isDark = Boolean(this._hass?.themes?.darkMode);
-        const extracted = await extractAlbumAccent(dataUrl, isDark);
-        if (this._lastArt === expectedArtUrl && extracted) {
-          this._extractedAccent = extracted;
-          this._cardEl.style.setProperty("--mq-accent", extracted);
-          this._syncSeekAccent(extracted);
-        }
-      }
-    } catch {
-      // Keep fallback music icon visible
+  _buildProxyArtUrl(stateObj, rawUrl) {
+    if (!stateObj?.entity_id) return rawUrl || "";
+    const token = stateObj.attributes?.access_token;
+    if (token) {
+      const bust = encodeURIComponent(rawUrl || stateObj.attributes?.media_title || "");
+      return `/api/media_player_proxy/${stateObj.entity_id}?token=${token}&cache=${bust}`;
     }
+    return rawUrl || "";
   }
 
   _render() {
@@ -1553,7 +1539,13 @@ class MediaQueueCard extends HTMLElement {
       : attrs.media_artist ||
         (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
     const album = isRadio ? "" : attrs.media_album_name || "";
-    const artUrl = attrs.entity_picture || attrs.media_image_url || "";
+    let artUrl = attrs.entity_picture || attrs.media_image_url || "";
+    const isPrivateHttp =
+      window.location?.protocol === "https:" &&
+      /^http:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.)/i.test(artUrl);
+    if (isPrivateHttp) {
+      artUrl = this._buildProxyArtUrl(stateObj, artUrl);
+    }
     const isDark = Boolean(this._hass?.themes?.darkMode);
     const accentMode = this._config.color || "auto";
     const useAlbumArt = accentMode === "auto" || accentMode === "album";
@@ -2001,9 +1993,11 @@ class MediaQueueCard extends HTMLElement {
       this._artEl.addEventListener("error", () => {
         this._artEl.style.display = "none";
         this._fallbackEl.style.display = "flex";
-        if (!this._triedWsThumb && this._lastArt) {
-          this._triedWsThumb = true;
-          this._loadThumbnailViaWS(this._getActiveEntityId(), this._lastArt);
+        const activeState = this._hass?.states[this._getActiveEntityId()];
+        const proxyUrl = this._buildProxyArtUrl(activeState, this._lastArt);
+        if (!this._triedProxy && proxyUrl && this._artEl.src !== new URL(proxyUrl, window.location.origin).href) {
+          this._triedProxy = true;
+          this._artEl.src = proxyUrl;
         }
       });
       this._clearBtn.addEventListener("click", () => this._clearQueue());
@@ -2049,7 +2043,7 @@ class MediaQueueCard extends HTMLElement {
       if (this._lastArt !== artUrl || this._lastColorSetting !== accentMode) {
         this._lastArt = artUrl;
         this._lastColorSetting = accentMode;
-        this._triedWsThumb = false;
+        this._triedProxy = false;
         this._artEl.style.display = "none";
         this._fallbackEl.style.display = "flex";
         this._artEl.src = artUrl;
@@ -2072,7 +2066,7 @@ class MediaQueueCard extends HTMLElement {
       }
     } else {
       this._lastArt = "";
-      this._triedWsThumb = false;
+      this._triedProxy = false;
       this._extractedAccent = null;
       this._artEl.style.display = "none";
       this._fallbackEl.style.display = "flex";
