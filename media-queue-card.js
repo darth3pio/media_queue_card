@@ -2172,7 +2172,7 @@ class MediaQueueCard extends HTMLElement {
     if (hasMultiple) {
       this._playerNameEl.textContent = attrs.friendly_name || activeEntityId;
     }
-    
+
     this._fallbackEl.hass = this._hass;
     this._fallbackEl.stateObj = stateObj;
     this._sourceEl.textContent = isRadio
@@ -2258,10 +2258,27 @@ class MediaQueueCard extends HTMLElement {
       el.context = context;
       el.stateObj = stateObj;
       el.hass = this._hass;
+      this._syncFeatureVisibility(el);
     });
     this._syncSeekAccent(activeAccent);
 
     this._refreshQueue(stateObj);
+  }
+
+  _syncFeatureVisibility(el) {
+    if (!el) return;
+    const hasContent = el.shadowRoot
+      ? el.shadowRoot.childElementCount > 0
+      : el.childElementCount > 0;
+    el.style.display = hasContent ? "" : "none";
+
+    if (el.shadowRoot && !el._mqObserver) {
+      el._mqObserver = new MutationObserver(() => {
+        const visible = el.shadowRoot.childElementCount > 0;
+        el.style.display = visible ? "" : "none";
+      });
+      el._mqObserver.observe(el.shadowRoot, { childList: true });
+    }
   }
 
   _syncSeekAccent(color) {
