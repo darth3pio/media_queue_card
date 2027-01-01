@@ -2272,22 +2272,34 @@ class MediaQueueCard extends HTMLElement {
     const isCustomPlayback =
       cfg?.type === "media-player-playback" && Array.isArray(cfg.controls);
 
-    const checkAfterRender = async () => {
+    const checkButtons = async () => {
       if (el.updateComplete) {
         await el.updateComplete;
       }
-      el.style.display = "";
-      const hasHeight = el.getBoundingClientRect().height > 0;
+      if (!el.shadowRoot) return;
 
-      if (!hasHeight && isCustomPlayback && !el._mqUsingFallbackControls) {
-        el._mqUsingFallbackControls = true;
-        const { controls, ...fallbackCfg } = cfg;
-        if (typeof el.setConfig === "function") {
-          el.setConfig(fallbackCfg);
+      if (isCustomPlayback) {
+        const btnCount = el.shadowRoot.querySelectorAll(
+          "ha-control-button, button, [role='button']"
+        ).length;
+
+        if (btnCount === 0 && !el._mqUsingFallbackControls) {
+          el._mqUsingFallbackControls = true;
+          if (typeof el.setConfig === "function") {
+            el.setConfig({
+              ...cfg,
+              controls: ["power", ...cfg.controls],
+            });
+          }
+          return;
         }
+
+        el.style.display = btnCount > 0 ? "" : "none";
         return;
       }
 
+      el.style.display = "";
+      const hasHeight = el.getBoundingClientRect().height > 0;
       el.style.display = hasHeight ? "" : "none";
     };
 
@@ -2298,10 +2310,10 @@ class MediaQueueCard extends HTMLElement {
       }
     }
 
-    checkAfterRender();
+    checkButtons();
 
     if (el.shadowRoot && !el._mqObserver) {
-      el._mqObserver = new MutationObserver(() => checkAfterRender());
+      el._mqObserver = new MutationObserver(() => checkButtons());
       el._mqObserver.observe(el.shadowRoot, { childList: true, subtree: true });
     }
   }
