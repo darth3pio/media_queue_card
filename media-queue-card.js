@@ -2285,11 +2285,9 @@ class MediaQueueCard extends HTMLElement {
 
         if (btnCount === 0 && !el._mqUsingFallbackControls) {
           el._mqUsingFallbackControls = true;
+          const { controls, ...fallbackCfg } = cfg;
           if (typeof el.setConfig === "function") {
-            el.setConfig({
-              ...cfg,
-              controls: ["power", ...cfg.controls],
-            });
+            el.setConfig(fallbackCfg);
           }
           return;
         }
