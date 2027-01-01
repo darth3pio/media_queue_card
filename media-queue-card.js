@@ -263,9 +263,11 @@ class MediaQueueSeekFeature extends BaseMediaFeature {
   _formatTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return "0:00";
     const s = Math.floor(sec);
-    const mins = Math.floor(s / 60);
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
     const secs = s % 60;
-    return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+    const pad = (n) => (n < 10 ? `0${n}` : `${n}`);
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`;
   }
 
   _formatEndTime(pos, duration) {
