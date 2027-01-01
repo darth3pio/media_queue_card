@@ -1390,13 +1390,32 @@ class MediaQueueCard extends HTMLElement {
     return document.createElement("media-queue-card-editor");
   }
 
+  _getStorageKey(config = this._config) {
+    const list = getConfiguredEntities(config);
+    return list.length ? `mq-active-player:${list.join(",")}` : null;
+  }
+
   setConfig(config) {
     const list = getConfiguredEntities(config);
     if (!list.length) {
       throw new Error("Please define at least one media_player entity");
     }
     this._config = config;
-    if (
+
+    let savedIdx = -1;
+    try {
+      const key = this._getStorageKey(config);
+      const savedEntity = key ? localStorage.getItem(key) : null;
+      if (savedEntity) {
+        savedIdx = list.indexOf(savedEntity);
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+
+    if (savedIdx !== -1) {
+      this._activePlayerIndex = savedIdx;
+    } else if (
       typeof this._activePlayerIndex !== "number" ||
       this._activePlayerIndex >= list.length
     ) {
@@ -1416,6 +1435,14 @@ class MediaQueueCard extends HTMLElement {
     if (list.length <= 1) return;
     this._activePlayerIndex =
       ((this._activePlayerIndex || 0) + delta + list.length) % list.length;
+    try {
+      const key = this._getStorageKey();
+      if (key) {
+        localStorage.setItem(key, list[this._activePlayerIndex]);
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
     this._stagedItems = null;
     this._removedUids = null;
     this._lastQueueFetchSig = null;
