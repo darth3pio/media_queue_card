@@ -2059,7 +2059,7 @@ class MediaQueueCard extends HTMLElement {
             <div class="np-hero">
               <div class="np-art-wrap">
                 <img class="np-art" alt="" style="display: none;" />
-                <ha-icon class="np-art-fallback" icon="mdi:music"></ha-icon>
+                <ha-state-icon class="np-art-fallback"></ha-state-icon>
               </div>
               <div class="np-meta">
                 <div class="np-source">Idle</div>
@@ -2172,7 +2172,9 @@ class MediaQueueCard extends HTMLElement {
     if (hasMultiple) {
       this._playerNameEl.textContent = attrs.friendly_name || activeEntityId;
     }
-
+    
+    this._fallbackEl.hass = this._hass;
+    this._fallbackEl.stateObj = stateObj;
     this._sourceEl.textContent = isRadio
       ? "Live Radio"
       : isPlaying
