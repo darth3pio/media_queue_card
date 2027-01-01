@@ -1264,112 +1264,105 @@ const isSonosPlayer = (hass, entityId) => {
   );
 };
 
-const getLinkableCandidates = (hass, speakerId) => {
-  if (!hass?.states || !speakerId) return [];
-  const stateObj = hass.states[speakerId];
-  if (!stateObj) return [];
-
-  const isMa = isMusicAssistantPlayer(stateObj);
-  const isSonos = !isMa && isSonosPlayer(hass, speakerId);
-
-  if (isMa) {
-    const devId = hass.entities?.[speakerId]?.device_id;
-    const dev = devId ? hass.devices?.[devId] : null;
-    const mfr = String(dev?.manufacturer || "").toLowerCase();
-    const model = String(dev?.model || "").toLowerCase();
-    const looksLikeSonos =
-      mfr.includes("sonos") || model.includes("sonos") || speakerId.includes("sonos");
-
-    if (!looksLikeSonos) return [];
-
-    return Object.keys(hass.states).filter(
-      (id) => id !== speakerId && isSonosPlayer(hass, id)
-    );
-  }
-
-  if (isSonos) {
-    return Object.keys(hass.states).filter((id) => {
-      if (id === speakerId || !isMusicAssistantPlayer(hass.states[id])) return false;
-      const devId = hass.entities?.[id]?.device_id;
-      const dev = devId ? hass.devices?.[devId] : null;
-      const mfr = String(dev?.manufacturer || "").toLowerCase();
-      return !mfr || mfr.includes("sonos") || id.includes("sonos");
+const getLinkedGroups = (config) => {
+  const groups = [];
+  if (Array.isArray(config?.linked_groups)) {
+    config.linked_groups.forEach((g) => {
+      const list = Array.isArray(g)
+        ? g.filter(Boolean)
+        : Array.isArray(g?.entities)
+        ? g.entities.filter(Boolean)
+        : [];
+      if (list.length > 1) groups.push(list);
     });
   }
-
-  return [];
+  if (config?.linked_players && typeof config.linked_players === "object") {
+    Object.entries(config.linked_players).forEach(([k, v]) => {
+      const extras = Array.isArray(v)
+        ? v.filter(Boolean)
+        : typeof v === "string" && v
+        ? [v]
+        : [];
+      if (k && extras.length) groups.push([k, ...extras]);
+    });
+  }
+  return groups;
 };
 
-const findMatchingSiblingPlayer = (hass, sourcePlayerId, targetDomain, config = null) => {
-  if (!hass?.states) return null;
-  const explicit = config?.linked_players?.[sourcePlayerId];
-  if (explicit && hass.states[explicit]) {
-    return explicit;
+const resolveLinkedTarget = (hass, primaryId, config = null) => {
+  if (!hass?.states || !primaryId) return { targetId: primaryId, linkedSiblingId: null };
+  const primaryState = hass.states[primaryId];
+  const isActiveState = (st) => st && (st.state === "playing" || st.state === "paused");
+
+  // 1. Explicit Linked Player Group containing primaryId
+  const group = getLinkedGroups(config).find((g) => g.includes(primaryId));
+  if (group) {
+    const validMembers = group.filter((id) => Boolean(hass.states[id]));
+    const activeMember = validMembers.find((id) => isActiveState(hass.states[id]));
+    const targetId =
+      activeMember || (hass.states[primaryId] ? primaryId : validMembers[0]) || primaryId;
+    const siblingId = validMembers.find((id) => id !== targetId) || null;
+    return { targetId, linkedSiblingId: siblingId };
   }
 
-  const srcState = hass.states[sourcePlayerId];
-  if (!srcState) return null;
+  // 2. Automatic MA <-> Sonos metadata match when no explicit group is configured
+  if (!primaryState || !isActiveState(primaryState)) {
+    return { targetId: primaryId, linkedSiblingId: null };
+  }
 
-  const srcActive = srcState.state === "playing" || srcState.state === "paused";
-  if (!srcActive) return null;
+  const isMa = isMusicAssistantPlayer(primaryState);
+  const isSonos = !isMa && isSonosPlayer(hass, primaryId);
+  if (!isMa && !isSonos) {
+    return { targetId: primaryId, linkedSiblingId: null };
+  }
 
-  const srcAttrs = srcState.attributes || {};
+  const targetDomain = isMa ? "sonos" : "music_assistant";
+  const srcAttrs = primaryState.attributes || {};
   const srcTitle = (srcAttrs.media_title || "").trim().toLowerCase();
   const srcArtist = (srcAttrs.media_artist || "").trim().toLowerCase();
   const srcAlbum = (srcAttrs.media_album_name || "").trim().toLowerCase();
   const srcContentId = String(srcAttrs.media_content_id || "").trim();
 
   const candidates = Object.keys(hass.states).filter((id) => {
-    if (!id.startsWith("media_player.") || id === sourcePlayerId) return false;
+    if (!id.startsWith("media_player.") || id === primaryId) return false;
     const st = hass.states[id];
-    const active = st?.state === "playing" || st?.state === "paused";
-    if (!active) return false;
-    return targetDomain === "sonos"
-      ? isSonosPlayer(hass, id)
-      : isMusicAssistantPlayer(st);
+    if (!isActiveState(st)) return false;
+    return targetDomain === "sonos" ? isSonosPlayer(hass, id) : isMusicAssistantPlayer(st);
   });
 
-  if (!candidates.length) return null;
-
+  let matched = null;
   if (srcContentId && srcContentId.length >= 8) {
-    const idMatch = candidates.find((id) => {
+    matched = candidates.find((id) => {
       const candId = String(hass.states[id]?.attributes?.media_content_id || "").trim();
       return candId && (candId.includes(srcContentId) || srcContentId.includes(candId));
     });
-    if (idMatch) return idMatch;
   }
-
-  if (srcTitle && srcArtist) {
-    const exactMatch = candidates.find((id) => {
+  if (!matched && srcTitle && srcArtist) {
+    matched = candidates.find((id) => {
       const attrs = hass.states[id]?.attributes || {};
       return (
         (attrs.media_title || "").trim().toLowerCase() === srcTitle &&
         (attrs.media_artist || "").trim().toLowerCase() === srcArtist
       );
     });
-    if (exactMatch) return exactMatch;
   }
-
-  if (srcAlbum && srcArtist) {
-    const albumMatch = candidates.find((id) => {
+  if (!matched && srcAlbum && srcArtist) {
+    matched = candidates.find((id) => {
       const attrs = hass.states[id]?.attributes || {};
       return (
         (attrs.media_album_name || "").trim().toLowerCase() === srcAlbum &&
         (attrs.media_artist || "").trim().toLowerCase() === srcArtist
       );
     });
-    if (albumMatch) return albumMatch;
   }
-
-  if (srcTitle) {
-    const titleMatch = candidates.find((id) => {
+  if (!matched && srcTitle) {
+    matched = candidates.find((id) => {
       const attrs = hass.states[id]?.attributes || {};
       return (attrs.media_title || "").trim().toLowerCase() === srcTitle;
     });
-    if (titleMatch) return titleMatch;
   }
 
-  return null;
+  return { targetId: primaryId, linkedSiblingId: matched || null };
 };
 
 class SonosQueueProvider {
@@ -1648,13 +1641,7 @@ class MediaQueueCard extends HTMLElement {
 
   async _refreshQueue(stateObj) {
     const isMa = isMusicAssistantPlayer(stateObj);
-    const isSonos = !isMa && isSonosPlayer(this._hass, stateObj.entity_id);
-
-    const siblingId = isMa
-      ? findMatchingSiblingPlayer(this._hass, stateObj.entity_id, "sonos", this._config)
-      : isSonos
-      ? findMatchingSiblingPlayer(this._hass, stateObj.entity_id, "music_assistant", this._config)
-      : null;
+    const isSonos = !isMa && isSonosPlayer(this._hass, stateObj.entity_id);    
 
     const baseProvider = isFeishinPlayer(stateObj)
       ? new FeishinQueueProvider(this._hass, stateObj.entity_id)
@@ -1666,13 +1653,29 @@ class MediaQueueCard extends HTMLElement {
 
     if (!baseProvider.supportsQueue && !isSonos) {
       this._activeFallbackProvider = null;
-      this._oppositeEntityId = null;
+      this._oppositeEntityId = this._resolvedSiblingId || null;
       this._serverItems = [];
       this._queueTotal = 0;
+      if (this._altInfoBtn) {
+        if (this._oppositeEntityId) {
+          const oppState = this._hass.states[this._oppositeEntityId];
+          const oppLabel = isMusicAssistantPlayer(oppState)
+            ? "MA"
+            : isSonosPlayer(this._hass, this._oppositeEntityId)
+            ? "Sonos"
+            : oppState?.attributes?.media_library_title || "Alt";
+          this._altInfoLabelEl.textContent = oppLabel;
+          this._altInfoBtn.title = `Open ${oppState?.attributes?.friendly_name || oppLabel}`;
+          this._altInfoBtn.style.display = "inline-flex";
+        } else {
+          this._altInfoBtn.style.display = "none";
+        }
+      }
       this._renderList(false);
       return;
     }
-
+    
+    const siblingId = this._resolvedSiblingId;
     const siblingState = siblingId ? this._hass.states[siblingId] : null;
     const siblingPos = siblingState?.attributes?.queue_position || "";
     const siblingQueue = siblingState?.attributes?.active_queue || "";
@@ -1716,7 +1719,11 @@ class MediaQueueCard extends HTMLElement {
     if (this._altInfoBtn) {
       if (this._oppositeEntityId) {
         const oppState = this._hass.states[this._oppositeEntityId];
-        const oppLabel = isMusicAssistantPlayer(oppState) ? "MA" : "Sonos";
+        const oppLabel = isMusicAssistantPlayer(oppState)
+          ? "MA"
+          : isSonosPlayer(this._hass, this._oppositeEntityId)
+          ? "Sonos"
+          : oppState?.attributes?.media_library_title || "Alt";
         this._altInfoLabelEl.textContent = oppLabel;
         this._altInfoBtn.title = `Open ${oppState?.attributes?.friendly_name || oppLabel} (${oppLabel})`;
         this._altInfoBtn.style.display = "inline-flex";
@@ -1755,7 +1762,7 @@ class MediaQueueCard extends HTMLElement {
   }
 
   async _playTrack(item) {
-    const stateObj = this._hass?.states[this._getActiveEntityId()];
+    const stateObj = this._hass?.states[this._resolvedEntityId || this._getActiveEntityId()];
     if (!stateObj) return;
     try {
       await this._getProvider(stateObj).playItem(item);
@@ -1780,7 +1787,7 @@ class MediaQueueCard extends HTMLElement {
     }
 
     this._resetClearBtn();
-    const stateObj = this._hass?.states[this._getActiveEntityId()];
+    const stateObj = this._hass?.states[this._resolvedEntityId || this._getActiveEntityId()];
     if (!stateObj) return;
     await this._getProvider(stateObj).clearQueue();
     this._lastQueueFetchSig = null;
@@ -1828,7 +1835,7 @@ class MediaQueueCard extends HTMLElement {
 
   async _saveEdits() {
     if (!this._stagedItems || this._saving) return;
-    const stateObj = this._hass?.states[this._getActiveEntityId()];
+    const stateObj = this._hass?.states[this._resolvedEntityId || this._getActiveEntityId()];
     if (!stateObj) return;
 
     this._saving = true;
@@ -1858,7 +1865,7 @@ class MediaQueueCard extends HTMLElement {
     const primaryTarget =
       overrideEntityId ||
       this._activeFallbackProvider?.playerId ||
-      this._getActiveEntityId();
+      this._resolvedEntityId || this._getActiveEntityId();
     if (!primaryTarget) return;
 
     const action = overrideEntityId
@@ -1894,8 +1901,17 @@ class MediaQueueCard extends HTMLElement {
 
   _render() {
     if (!this._hass || !this._config) return;
-    const activeEntityId = this._getActiveEntityId();
-    const stateObj = this._hass.states[activeEntityId];
+    const primaryEntityId = this._getActiveEntityId();
+    const { targetId: activeEntityId, linkedSiblingId } = resolveLinkedTarget(
+      this._hass,
+      primaryEntityId,
+      this._config
+    );
+    this._resolvedEntityId = activeEntityId;
+    this._resolvedSiblingId = linkedSiblingId;
+
+    const primaryStateObj = this._hass.states[primaryEntityId];
+    const stateObj = this._hass.states[activeEntityId] || primaryStateObj;
     if (!stateObj) return;
 
     ensureTileFeaturesLoaded(this._hass, activeEntityId)?.then(() => {
@@ -1907,6 +1923,11 @@ class MediaQueueCard extends HTMLElement {
 
     const attrs = stateObj.attributes || {};
     const isRadio = Boolean(attrs.radio_active);
+    const contentType = attrs.media_content_type || "";
+    const isVideo = ["movie", "tvshow", "episode", "video", "channel"].includes(contentType);
+    const isLiveTv =
+      contentType === "channel" ||
+      String(attrs.media_library_title || "").toLowerCase() === "live tv";
     const isPlaying = stateObj.state === "playing";
     const isPaused = stateObj.state === "paused";
     const isLoaded = Boolean(
@@ -1916,11 +1937,29 @@ class MediaQueueCard extends HTMLElement {
     const title = isLoaded
       ? attrs.media_title || attrs.radio_station || "Unknown Track"
       : "Nothing Playing";
+
+    const episodeTag =
+      !isLiveTv && attrs.media_season != null && attrs.media_episode != null
+        ? `S${String(attrs.media_season).padStart(2, "0")}E${String(attrs.media_episode).padStart(2, "0")}`
+        : !isLiveTv && attrs.media_season != null
+        ? `Season ${attrs.media_season}`
+        : "";
+
     const artist = isRadio
       ? "Internet Radio"
+      : isVideo
+      ? [
+          attrs.media_series_title,
+          episodeTag,
+          attrs.media_library_title,
+          attrs.media_content_rating,
+        ]
+          .filter(Boolean)
+          .join(" • ") || attrs.friendly_name || "Video"
       : attrs.media_artist ||
         (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
-    const album = isRadio ? "" : attrs.media_album_name || "";
+
+    const album = isRadio || isVideo ? "" : attrs.media_album_name || "";
     let artUrl =
       attrs.entity_picture_local ||
       attrs.entity_picture ||
@@ -2064,6 +2103,18 @@ class MediaQueueCard extends HTMLElement {
           .np-hero.vertical .np-meta {
             width: 100%;
             align-items: center;
+          }
+          .np-art-wrap.portrait {
+            width: 50px;
+          }
+          .np-art-wrap.landscape {
+            width: 112px;
+          }
+          .np-hero.vertical .np-art-wrap.portrait {
+            width: 58px;
+          }
+          .np-hero.vertical .np-art-wrap.landscape {
+            width: 136px;
           }
           .np-art-wrap {
             width: 72px;
@@ -2399,7 +2450,7 @@ class MediaQueueCard extends HTMLElement {
           const target =
             this._pendingMoreInfoTarget ||
             this._activeFallbackProvider?.playerId ||
-            this._getActiveEntityId();
+            this._resolvedEntityId || this._getActiveEntityId();
           this._pendingMoreInfoTarget = null;
           if (target && e.detail?.entityId !== target) {
             e.stopPropagation();
@@ -2433,14 +2484,21 @@ class MediaQueueCard extends HTMLElement {
         );
       }
 
+      const artWrapEl = this.shadowRoot.querySelector(".np-art-wrap");
       this._artEl.addEventListener("load", () => {
+        const w = this._artEl.naturalWidth || 1;
+        const h = this._artEl.naturalHeight || 1;
+        const ratio = w / h;
+        artWrapEl.classList.toggle("portrait", ratio < 0.82);
+        artWrapEl.classList.toggle("landscape", ratio > 1.25);
         this._artEl.style.display = "block";
         this._fallbackEl.style.display = "none";
       });
       this._artEl.addEventListener("error", () => {
+        artWrapEl.classList.remove("portrait", "landscape");
         this._artEl.style.display = "none";
         this._fallbackEl.style.display = "flex";
-        const activeState = this._hass?.states[this._getActiveEntityId()];
+        const activeState = this._hass?.states[this._resolvedEntityId || this._getActiveEntityId()];
         const proxyUrl = this._buildProxyArtUrl(activeState, this._lastArt);
         if (!this._triedProxy && proxyUrl && this._artEl.src !== new URL(proxyUrl, window.location.origin).href) {
           this._triedProxy = true;
@@ -2463,7 +2521,8 @@ class MediaQueueCard extends HTMLElement {
     this._playerBarEl.style.display = showPlayerBar ? "flex" : "none";
     this.shadowRoot.querySelector(".mq-player-nav").style.display = hasMultiple ? "flex" : "none";
     if (showPlayerBar) {
-      this._playerNameEl.textContent = attrs.friendly_name || activeEntityId;
+      this._playerNameEl.textContent =
+        primaryStateObj?.attributes?.friendly_name || attrs.friendly_name || primaryEntityId;
     }
 
     this._fallbackEl.hass = this._hass;
@@ -2519,6 +2578,7 @@ class MediaQueueCard extends HTMLElement {
       this._lastArt = "";
       this._triedProxy = false;
       this._extractedAccent = null;
+      this.shadowRoot.querySelector(".np-art-wrap")?.classList.remove("portrait", "landscape");
       this._artEl.style.display = "none";
       this._fallbackEl.style.display = "flex";
     }
@@ -3309,19 +3369,6 @@ class MediaQueueCardEditor extends HTMLElement {
           next.entities = selected;
           next.entity = selected[0];
         }
-        if (next.linked_players && typeof next.linked_players === "object") {
-          const pruned = {};
-          for (const id of selected) {
-            if (next.linked_players[id]) {
-              pruned[id] = next.linked_players[id];
-            }
-          }
-          if (Object.keys(pruned).length > 0) {
-            next.linked_players = pruned;
-          } else {
-            delete next.linked_players;
-          }
-        }
         this._emitConfig(next);
       });
 
@@ -3631,63 +3678,82 @@ class MediaQueueCardEditor extends HTMLElement {
     const linkedPanel = this.shadowRoot.querySelector(".linked-panel");
     const linkedListEl = this.shadowRoot.querySelector(".linked-list");
     if (linkedPanel && linkedListEl) {
-      const linkableSpeakers = configuredList
-        .map((id) => ({ id, candidates: getLinkableCandidates(this._hass, id) }))
-        .filter((entry) => entry.candidates.length > 0);
+      linkedPanel.style.display = "block";
+      const groups = Array.isArray(this._config?.linked_groups)
+        ? this._config.linked_groups
+        : [];
 
-      linkedPanel.style.display = linkableSpeakers.length > 0 ? "block" : "none";
+      const saveGroups = (nextGroups) => {
+        const cleaned = nextGroups.filter((g) => Array.isArray(g));
+        const next = { ...this._config };
+        delete next.linked_players;
+        if (cleaned.length > 0) {
+          next.linked_groups = cleaned;
+        } else {
+          delete next.linked_groups;
+        }
+        this._emitConfig(next);
+      };
 
-      const sig = JSON.stringify(linkableSpeakers);
+      const sig = JSON.stringify({ count: groups.length, ready: Boolean(this._hass) });
       if (this._lastLinkedSig !== sig) {
         this._lastLinkedSig = sig;
         linkedListEl.innerHTML = "";
-        this._linkedForms = {};
+        this._linkedGroupForms = [];
 
-        linkableSpeakers.forEach(({ id: speakerId, candidates }) => {
-          const friendly =
-            this._hass?.states?.[speakerId]?.attributes?.friendly_name || speakerId;
+        groups.forEach((grp, gIdx) => {
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex;align-items:flex-start;gap:8px;";
+
           const form = document.createElement("ha-form");
+          form.style.flex = "1 1 0";
           form.schema = [
             {
-              name: "target",
-              selector: {
-                entity: {
-                  domain: "media_player",
-                  include_entities: candidates,
-                },
-              },
+              name: "entities",
+              selector: { entity: { domain: "media_player", multiple: true } },
             },
           ];
-          form.computeLabel = () => `${friendly} (${speakerId})`;
+          form.computeLabel = () => `Linked Group ${gIdx + 1}`;
           form.addEventListener("value-changed", (ev) => {
             ev.stopPropagation();
-            const chosen = ev.detail.value?.target || "";
-            const nextLinks = { ...(this._config?.linked_players || {}) };
-            if (chosen) {
-              nextLinks[speakerId] = chosen;
-            } else {
-              delete nextLinks[speakerId];
-            }
-            const next = { ...this._config };
-            if (Object.keys(nextLinks).length > 0) {
-              next.linked_players = nextLinks;
-            } else {
-              delete next.linked_players;
-            }
-            this._emitConfig(next);
+            const updated = [...(this._config?.linked_groups || [])];
+            updated[gIdx] = Array.isArray(ev.detail.value?.entities)
+              ? ev.detail.value.entities
+              : [];
+            saveGroups(updated);
           });
-          linkedListEl.appendChild(form);
-          this._linkedForms[speakerId] = form;
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "remove-btn";
+          delBtn.title = "Remove group";
+          delBtn.style.marginTop = "14px";
+          delBtn.innerHTML = `<ha-icon icon="mdi:delete-outline" style="--mdc-icon-size: 18px;"></ha-icon>`;
+          delBtn.addEventListener("click", () => {
+            const updated = (this._config?.linked_groups || []).filter((_, i) => i !== gIdx);
+            saveGroups(updated);
+          });
+
+          row.appendChild(form);
+          row.appendChild(delBtn);
+          linkedListEl.appendChild(row);
+          this._linkedGroupForms[gIdx] = form;
         });
+
+        const addBtn = document.createElement("ha-button");
+        addBtn.textContent = "Add linked group";
+        addBtn.addEventListener("click", () => {
+          const updated = [...(this._config?.linked_groups || []), []];
+          saveGroups(updated);
+        });
+        linkedListEl.appendChild(addBtn);
       }
 
-      linkableSpeakers.forEach(({ id: speakerId }) => {
-        const form = this._linkedForms?.[speakerId];
+      groups.forEach((grp, gIdx) => {
+        const form = this._linkedGroupForms?.[gIdx];
         if (form) {
           if (this._hass) form.hass = this._hass;
-          form.data = {
-            target: this._config?.linked_players?.[speakerId] || "",
-          };
+          form.data = { entities: Array.isArray(grp) ? grp : [] };
         }
       });
     }
