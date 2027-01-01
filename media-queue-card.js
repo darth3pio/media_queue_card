@@ -1013,18 +1013,18 @@ class MusicAssistantQueueProvider {
   }
 
   async fetchQueue() {
-    try {
-      const playerState = this.hass?.states[this.playerId];
-      const rawPic =
-        playerState?.attributes?.entity_picture_local ||
-        playerState?.attributes?.entity_picture ||
-        null;
-      const activePicture =
-        rawPic && rawPic.startsWith("/") && this.hass?.hassUrl
-          ? this.hass.hassUrl(rawPic)
-          : rawPic;
+    const playerState = this.hass?.states[this.playerId];
+    const rawPic =
+      playerState?.attributes?.entity_picture_local ||
+      playerState?.attributes?.entity_picture ||
+      null;
+    const activePicture =
+      rawPic && rawPic.startsWith("/") && this.hass?.hassUrl
+        ? this.hass.hassUrl(rawPic)
+        : rawPic;
 
-      if (this.hasDirectApi) {
+    if (this.hasDirectApi) {
+      try {
         const queueId = this._getMaQueueId();
         if (queueId) {
           const queueState = await this._callMaApi("player_queues/get", { queue_id: queueId });
@@ -1033,26 +1033,33 @@ class MusicAssistantQueueProvider {
           const currentId = queueState?.current_item?.queue_item_id || null;
           const offset = Math.max(0, currentIdx - 2);
 
-          const rawItems = await this._callMaApi("player_queues/items", {
+          const res = await this._callMaApi("player_queues/items", {
             queue_id: queueId,
             limit: 12,
             offset,
           });
-          if (Array.isArray(rawItems) && rawItems.length > 0) {
+          const rawItems = Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+          if (rawItems.length > 0) {
             const items = rawItems
               .map((it, idx) => {
                 const absIdx = offset + idx;
                 const isCurrent = Boolean(currentId && it.queue_item_id === currentId);
                 const mapped = this._mapCoreMaItem(it, isCurrent, absIdx + 1, !(absIdx > currentIdx));
-                if (mapped && !mapped.art && isCurrent && activePicture) mapped.art = activePicture;
+                if (mapped && isCurrent && activePicture && (!this.maUrl || !mapped.art)) {
+                  mapped.art = activePicture;
+                }
                 return mapped;
               })
               .filter(Boolean);
             return { items, total: totalCount || items.length, artPromise: this._resolveMissingArt(rawItems, items) };
           }
         }
+      } catch (err) {
+        console.warn("MediaQueueCard: Direct MA API fetch failed, falling back to HA service:", err);
       }
+    }
 
+    try {
       const meta = await this._fetchCoreQueue(0, 0);
       const currentIdx = Number(meta?.current_index ?? 0);
       const totalCount = typeof meta?.items === "number" ? meta.items : 0;
