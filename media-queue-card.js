@@ -1015,7 +1015,14 @@ class MusicAssistantQueueProvider {
   async fetchQueue() {
     try {
       const playerState = this.hass?.states[this.playerId];
-      const activePicture = playerState?.attributes?.entity_picture || null;
+      const rawPic =
+        playerState?.attributes?.entity_picture_local ||
+        playerState?.attributes?.entity_picture ||
+        null;
+      const activePicture =
+        rawPic && rawPic.startsWith("/") && this.hass?.hassUrl
+          ? this.hass.hassUrl(rawPic)
+          : rawPic;
 
       if (this.hasDirectApi) {
         const queueId = this._getMaQueueId();
@@ -1608,7 +1615,8 @@ class MediaQueueCard extends HTMLElement {
     const token = stateObj.attributes?.access_token;
     if (token) {
       const bust = encodeURIComponent(rawUrl || stateObj.attributes?.media_title || "");
-      return `/api/media_player_proxy/${stateObj.entity_id}?token=${token}&cache=${bust}`;
+      const path = `/api/media_player_proxy/${stateObj.entity_id}?token=${token}&cache=${bust}`;
+      return this._hass?.hassUrl ? this._hass.hassUrl(path) : path;
     }
     return rawUrl || "";
   }
@@ -1642,7 +1650,11 @@ class MediaQueueCard extends HTMLElement {
       : attrs.media_artist ||
         (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
     const album = isRadio ? "" : attrs.media_album_name || "";
-    let artUrl = attrs.entity_picture || attrs.media_image_url || "";
+    let artUrl =
+      attrs.entity_picture_local ||
+      attrs.entity_picture ||
+      attrs.media_image_url ||
+      "";
     if (artUrl.startsWith("/")) {
       artUrl = this._hass?.hassUrl ? this._hass.hassUrl(artUrl) : artUrl;
     } else if (this._config?.ma_url && artUrl.includes("/imageproxy/")) {
