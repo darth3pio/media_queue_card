@@ -1,6 +1,21 @@
 // Media Queue Card (custom:media-queue-card)
 // Supports Feishin (feishin_ha), Music Assistant, and generic media_player entities.
 
+// Central tuning constants ("One Ring to rule them all")
+const CARD_TUNING = {
+  queueWindowSize: 50,     // Max tracks rendered in the queue list at once
+  queueLookbehind: 5,      // Played tracks kept visible above the current track
+  queueSettleDelayMs: 300, // Delay before re-fetching queue after play/clear
+  errorToastMs: 5000,      // Auto-dismiss duration for error banners
+  clearConfirmMs: 3000,    // Timeout before "Confirm?" resets back to "Clear"
+};
+
+const getQueueWindow = (currentIdx) => {
+  const safeIdx = Math.max(0, Number(currentIdx) || 0);
+  const offset = Math.max(0, safeIdx - CARD_TUNING.queueLookbehind);
+  return { offset, limit: CARD_TUNING.queueWindowSize };
+};
+
 const isFeishinPlayer = (stateObj) =>
   Boolean(
     stateObj &&
@@ -789,17 +804,25 @@ class FeishinQueueProvider {
     const total = Number(sensor?.state || 0);
     const raw = sensor?.attributes?.items || [];
 
-    const items = raw.map((item, idx) => ({
-      uid: item.unique_id,
-      title: item.title || "Unknown Track",
-      artist: item.artist || "Unknown Artist",
-      art: item.image_url || item.imageUrl || item.art || null,
-      isCurrent: idx + 1 === currentIndex,
-      locked: false,
-      origLabel: `${idx + 1}. ${item.title || "Unknown Track"} — ${item.artist || "Unknown Artist"}`,
-    }));
+    const currentIdx = currentIndex > 0 ? currentIndex - 1 : 0;
+    const { offset, limit } = getQueueWindow(currentIdx);
+    const slice = raw.slice(offset, offset + limit);
 
-    return { items, total: total || items.length };
+    const items = slice.map((item, sliceIdx) => {
+      const absIdx = offset + sliceIdx;
+      return {
+        uid: item.unique_id,
+        queueNumber: absIdx + 1,
+        title: item.title || "Unknown Track",
+        artist: item.artist || "Unknown Artist",
+        art: item.image_url || item.imageUrl || item.art || null,
+        isCurrent: absIdx + 1 === currentIndex,
+        locked: false,
+        origLabel: `${absIdx + 1}. ${item.title || "Unknown Track"} — ${item.artist || "Unknown Artist"}`,
+      };
+    });
+
+    return { items, total: total || raw.length };
   }
 
   async playItem(item) {
@@ -1002,9 +1025,9 @@ class MusicAssistantQueueProvider {
       const currentIdx = Number(meta?.current_index ?? 0);
       const totalCount = typeof meta?.items === "number" ? meta.items : 0;
       const currentId = meta?.current_item?.queue_item_id || null;
-      const offset = Math.max(0, currentIdx - 2);
+      const { offset, limit } = getQueueWindow(currentIdx);
 
-      const paged = await this._fetchCoreQueue(12, offset);
+      const paged = await this._fetchCoreQueue(limit, offset);
       if (Array.isArray(paged.queue_items) && paged.queue_items.length > 0) {
         const items = paged.queue_items
           .map((it, idx) => {
@@ -1360,11 +1383,11 @@ class SonosQueueProvider {
           (it) => it.media_title === stateObj.attributes.media_title
         );
       }
-      const start = currentIdx > 2 ? currentIdx - 2 : 0;
-      const slice = rawList.slice(start, start + 15);
+      const { offset, limit } = getQueueWindow(currentIdx);
+      const slice = rawList.slice(offset, offset + limit);
 
       const items = slice.map((it, sliceIdx) => {
-        const absIdx = start + sliceIdx;
+        const absIdx = offset + sliceIdx;
         const isCurrent = absIdx === currentIdx;
         return {
           uid: `sonos:${absIdx}:${it.media_content_id || it.media_title || absIdx}`,
@@ -2616,7 +2639,7 @@ class MediaQueueCard extends HTMLElement {
         : "";
 
       const artHtml = item.art
-        ? `<img class="mq-art" src="${item.art}" decoding="async" onerror="this.style.display='none'" alt="" />`
+        ? `<img class="mq-art" src="${item.art}" loading="lazy" decoding="async" onerror="this.style.display='none'" alt="" />`
         : "";
 
       row.innerHTML = `
@@ -2649,6 +2672,15 @@ class MediaQueueCard extends HTMLElement {
 
       this._listEl.appendChild(row);
     });
+
+    if (!isEditing) {
+      const currentRow = this._listEl.querySelector(".mq-row.current");
+      const currentUid = items.find((i) => i.isCurrent)?.uid || null;
+      if (currentRow && this._lastScrolledUid !== currentUid) {
+        this._lastScrolledUid = currentUid;
+        currentRow.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    }
   }
 }
 
