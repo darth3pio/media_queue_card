@@ -2272,14 +2272,18 @@ class MediaQueueCard extends HTMLElement {
     const isCustomPlayback =
       cfg?.type === "media-player-playback" && Array.isArray(cfg.controls);
 
-    const update = () => {
+    const checkAfterRender = async () => {
+      if (el.updateComplete) {
+        await el.updateComplete;
+      }
       el.style.display = "";
       const hasHeight = el.getBoundingClientRect().height > 0;
 
       if (!hasHeight && isCustomPlayback && !el._mqUsingFallbackControls) {
         el._mqUsingFallbackControls = true;
+        const { controls, ...fallbackCfg } = cfg;
         if (typeof el.setConfig === "function") {
-          el.setConfig({ ...cfg, controls: undefined });
+          el.setConfig(fallbackCfg);
         }
         return;
       }
@@ -2294,10 +2298,10 @@ class MediaQueueCard extends HTMLElement {
       }
     }
 
-    requestAnimationFrame(update);
+    checkAfterRender();
 
     if (el.shadowRoot && !el._mqObserver) {
-      el._mqObserver = new MutationObserver(() => requestAnimationFrame(update));
+      el._mqObserver = new MutationObserver(() => checkAfterRender());
       el._mqObserver.observe(el.shadowRoot, { childList: true, subtree: true });
     }
   }
