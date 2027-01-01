@@ -921,36 +921,9 @@ class MusicAssistantQueueProvider {
     this.playerId = playerId;
     this.maUrl = (config?.ma_url || "").trim().replace(/\/+$/, "");
     this.maToken = (config?.ma_token || "").trim();
-    this.hasDirectApi = Boolean(this.maUrl && this.maToken);
     this.hasMassQueue = Boolean(hass?.services?.mass_queue);
     this.supportsQueue = true;
-    this.canEdit = this.hasDirectApi || this.hasMassQueue;
-  }
-
-  _getMaQueueId() {
-    const attrs = this.hass?.states[this.playerId]?.attributes || {};
-    return attrs.active_queue || attrs.queue_id || null;
-  }
-
-  async _callMaApi(command, args = {}) {
-    const res = await fetch(`${this.maUrl}/api`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${this.maToken}`,
-      },
-      body: JSON.stringify({
-        message_id: String(Date.now()),
-        command,
-        args,
-      }),
-    });
-    if (!res.ok) throw new Error(`Music Assistant API error (${res.status})`);
-    const data = await res.json();
-    if (data?.error_code) {
-      throw new Error(data.details || `Music Assistant error (${data.error_code})`);
-    }
-    return data?.result ?? data;
+    this.canEdit = this.hasMassQueue;
   }
 
   _extractImage(item, media) {
@@ -1024,42 +997,6 @@ class MusicAssistantQueueProvider {
         ? this.hass.hassUrl(rawPic)
         : rawPic;
 
-    if (this.hasDirectApi) {
-      try {
-        const queueId = this._getMaQueueId();
-        if (queueId) {
-          const queueState = await this._callMaApi("player_queues/get", { queue_id: queueId });
-          const currentIdx = Number(queueState?.current_index ?? 0);
-          const totalCount = Number(queueState?.items ?? 0);
-          const currentId = queueState?.current_item?.queue_item_id || null;
-          const offset = Math.max(0, currentIdx - 2);
-
-          const res = await this._callMaApi("player_queues/items", {
-            queue_id: queueId,
-            limit: 12,
-            offset,
-          });
-          const rawItems = Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
-          if (rawItems.length > 0) {
-            const items = rawItems
-              .map((it, idx) => {
-                const absIdx = offset + idx;
-                const isCurrent = Boolean(currentId && it.queue_item_id === currentId);
-                const mapped = this._mapCoreMaItem(it, isCurrent, absIdx + 1, !(absIdx > currentIdx));
-                if (mapped && isCurrent && activePicture) {
-                  mapped.art = activePicture;
-                }
-                return mapped;
-              })
-              .filter(Boolean);
-            return { items, total: totalCount || items.length, artPromise: this._resolveMissingArt(rawItems, items) };
-          }
-        }
-      } catch (err) {
-        console.warn("MediaQueueCard: Direct MA API fetch failed, falling back to HA service:", err);
-      }
-    }
-
     try {
       const meta = await this._fetchCoreQueue(0, 0);
       const currentIdx = Number(meta?.current_index ?? 0);
@@ -1074,13 +1011,17 @@ class MusicAssistantQueueProvider {
             const absIdx = offset + idx;
             const isCurrent = Boolean(currentId && it.queue_item_id === currentId);
             const mapped = this._mapCoreMaItem(it, isCurrent, absIdx + 1, !(absIdx > currentIdx));
-            if (mapped && isCurrent && activePicture && (!this.maUrl || !mapped.art)) {
+            if (mapped && isCurrent && activePicture) {
               mapped.art = activePicture;
             }
             return mapped;
           })
           .filter(Boolean);
-        return { items, total: totalCount || items.length, artPromise: this._resolveMissingArt(paged.queue_items, items) };
+        return {
+          items,
+          total: totalCount || items.length,
+          artPromise: this._resolveMissingArt(paged.queue_items, items),
+        };
       }
 
       const currentItem = this._mapCoreMaItem(meta.current_item, true, currentIdx + 1, true);
@@ -1125,166 +1066,7 @@ class MusicAssistantQueueProvider {
     if (!configEntryId) return false;
 
     let changed = false;
-    for (let i = 0; i < mappedItems.length; i++) {
-      const mapped = mappedItems[i];
-      const raw = rawItems[i];
-      if (!mapped || mapped.art || !raw) continue;
-
-      const media = raw.media_item || raw;
-      const cacheKey = media.album?.uri || media.uri || `${mapped.artist}|${mapped.title}`;
-
-      if (maArtCache.has(cacheKey)) {
-        const cached = maArtCache.get(cacheKey);
-        if (cached) {
-          mapped.art = cached;
-          changed = true;
-        }
-        continue;
-      }
-
-      const primaryArtist =
-        mapped.artist && mapped.artist !== "Unknown Artist"
-          ? mapped.artist.split(/\s*[;/,&]\s*/)[0].trim()
-          : undefined;
-
-      try {
-        let res = await this.hass.callService(
-          "music_assistant",
-          "search",
-          {
-            config_entry_id: configEntryId,
-            name: mapped.title,
-            ...(primaryArtist ? { artist: primaryArtist } : {}),
-            media_type: ["track"],
-            library_only: true,
-            limit: 1,
-          },
-          undefined,
-          false,
-          true
-        );
-        let tracks = res?.response?.tracks || res?.tracks || [];
-        if (!tracks.length && primaryArtist) {
-          res = await this.hass.callService(
-            "music_assistant",
-            "search",
-            {
-              config_entry_id: configEntryId,
-              name: mapped.title,
-              media_type: ["track"],
-              library_only: true,
-              limit: 1,
-            },
-            undefined,
-            false,
-            true
-          );
-          tracks = res?.response?.tracks || res?.tracks || [];
-        }
-        const img = this._extractImage(tracks[0], tracks[0]);
-        maArtCache.set(cacheKey, img || "");
-        if (img) {
-          mapped.art = img;
-          changed = true;
-        }
-      } catch {
-        maArtCache.set(cacheKey, "");
-      }
-    }
-    return changed;
-  }
-
-  _formatMassQueueError(err, fallback) {
-    const msg = err?.message || "";
-    if (msg.includes("runtime_data")) {
-      return "Enable Music Assistant Queue Actions to edit queue.";
-    }
-    return msg || fallback;
-  }
-
-  async playItem(item) {
-    if (this.hasDirectApi) {
-      const queueId = this._getMaQueueId();
-      if (queueId && typeof item.queueIndex === "number") {
-        await this._callMaApi("player_queues/play_index", {
-          queue_id: queueId,
-          index: item.queueIndex,
-        });
-        return;
-      }
-    }
-    if (this.hasMassQueue && this.hass.services.mass_queue.play_queue_item) {
-      try {
-        await this.hass.callService(
-          "mass_queue",
-          "play_queue_item",
-          { entity: this.playerId, queue_item_id: item.uid },
-          undefined,
-          false
-        );
-      } catch (err) {
-        throw new Error(this._formatMassQueueError(err, "Unable to play selected track."));
-      }
-    }
-  }
-
-  async clearQueue() {
-    if (this.hasDirectApi) {
-      const queueId = this._getMaQueueId();
-      if (queueId) {
-        await this._callMaApi("player_queues/clear", { queue_id: queueId });
-        return;
-      }
-    }
-    await this.hass.callService("media_player", "clear_playlist", { entity_id: this.playerId });
-  }
-
-  async applyEdits(serverItems, targetOrder, removedUids) {
-    if (this.hasDirectApi) {
-      const queueId = this._getMaQueueId();
-      if (!queueId) return "Unable to determine active Music Assistant queue.";
-      let working = [...serverItems];
-      let lastError = null;
-
-      if (removedUids?.size > 0) {
-        for (const uid of removedUids) {
-          try {
-            await this._callMaApi("player_queues/delete_item", {
-              queue_id: queueId,
-              item_id_or_index: uid,
-            });
-            working = working.filter((x) => x.uid !== uid);
-          } catch (err) {
-            lastError = err?.message || "Some tracks cannot be removed.";
-          }
-        }
-      }
-
-      for (let i = 0; i < targetOrder.length; i++) {
-        const wantedUid = targetOrder[i].uid;
-        const currentIdx = working.findIndex((x) => x.uid === wantedUid);
-        if (currentIdx === -1 || currentIdx === i) continue;
-        try {
-          await this._callMaApi("player_queues/move_item", {
-            queue_id: queueId,
-            queue_item_id: wantedUid,
-            pos_shift: i - currentIdx,
-          });
-          const [moved] = working.splice(currentIdx, 1);
-          working.splice(i, 0, moved);
-        } catch (err) {
-          lastError = err?.message || "Some tracks cannot be moved.";
-        }
-      }
-      return lastError;
-    }
-
-    if (!this.hasMassQueue) return null;
-    const mqServices = this.hass.services.mass_queue;
-    let working = [...serverItems];
-    let lastError = null;
-
-    if (removedUids?.size > 0 && mqServices.remove_queue_item) {
+    for (let i = 0; i  0 && mqServices.remove_queue_item) {
       for (const uid of removedUids) {
         try {
           await this.hass.callService(
@@ -3079,7 +2861,7 @@ class MediaQueueCardEditor extends HTMLElement {
           : "Long-Lived Access Token";
       this._maForm.computeHelper = (s) =>
         s.name === "ma_token"
-          ? "Optional. Enables direct HTTPS queue editing and off-LAN cover art."
+          ? "Optional. Authenticates off-LAN HTTPS queue cover art via your Music Assistant URL."
           : "";
       this._maForm.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
