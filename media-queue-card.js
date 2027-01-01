@@ -903,6 +903,7 @@ const rewriteMaImageUrl = (rawUrl, maUrl, maToken) => {
       const base = new URL(maUrl.replace(/\/+$/, ""));
       parsed.protocol = base.protocol;
       parsed.host = base.host;
+      parsed.port = base.port || "";
       if (maToken) {
         parsed.searchParams.set("token", maToken);
       }
@@ -1045,7 +1046,7 @@ class MusicAssistantQueueProvider {
                 const absIdx = offset + idx;
                 const isCurrent = Boolean(currentId && it.queue_item_id === currentId);
                 const mapped = this._mapCoreMaItem(it, isCurrent, absIdx + 1, !(absIdx > currentIdx));
-                if (mapped && isCurrent && activePicture && (!this.maUrl || !mapped.art)) {
+                if (mapped && isCurrent && activePicture) {
                   mapped.art = activePicture;
                 }
                 return mapped;
@@ -1083,7 +1084,7 @@ class MusicAssistantQueueProvider {
       }
 
       const currentItem = this._mapCoreMaItem(meta.current_item, true, currentIdx + 1, true);
-      if (currentItem && activePicture && (!this.maUrl || !currentItem.art)) {
+      if (currentItem && activePicture) {
         currentItem.art = activePicture;
       }
       const nextId = meta?.next_item?.queue_item_id || null;
