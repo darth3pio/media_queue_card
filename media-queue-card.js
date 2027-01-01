@@ -1230,6 +1230,198 @@ class MusicAssistantQueueProvider {
   }
 }
 
+const isSonosPlayer = (hass, entityId) => {
+  const st = hass?.states?.[entityId];
+  if (!st || !entityId.startsWith("media_player.")) return false;
+  const regPlatform = hass?.entities?.[entityId]?.platform;
+  return (
+    regPlatform === "sonos" ||
+    "sonos_group" in (st.attributes || {}) ||
+    "queue_position" in (st.attributes || {})
+  );
+};
+
+const findMatchingSiblingPlayer = (hass, sourcePlayerId, targetDomain) => {
+  if (!hass?.states) return null;
+  const srcState = hass.states[sourcePlayerId];
+  if (!srcState) return null;
+
+  const srcAttrs = srcState.attributes || {};
+  const srcTitle = (srcAttrs.media_title || "").trim().toLowerCase();
+  const srcArtist = (srcAttrs.media_artist || "").trim().toLowerCase();
+  const srcAlbum = (srcAttrs.media_album_name || "").trim().toLowerCase();
+  const srcContentId = String(srcAttrs.media_content_id || "").trim();
+
+  const candidates = Object.keys(hass.states).filter((id) => {
+    if (!id.startsWith("media_player.") || id === sourcePlayerId) return false;
+    return targetDomain === "sonos"
+      ? isSonosPlayer(hass, id)
+      : isMusicAssistantPlayer(hass.states[id]);
+  });
+
+  if (!candidates.length) return null;
+
+  // 1. Match by shared/embedded media_content_id
+  if (srcContentId && srcContentId.length >= 8) {
+    const idMatch = candidates.find((id) => {
+      const candId = String(hass.states[id]?.attributes?.media_content_id || "").trim();
+      return candId && (candId.includes(srcContentId) || srcContentId.includes(candId));
+    });
+    if (idMatch) return idMatch;
+  }
+
+  // 2. Match by currently playing title + artist
+  if (srcTitle && srcArtist) {
+    const exactMatch = candidates.find((id) => {
+      const attrs = hass.states[id]?.attributes || {};
+      return (
+        (attrs.media_title || "").trim().toLowerCase() === srcTitle &&
+        (attrs.media_artist || "").trim().toLowerCase() === srcArtist
+      );
+    });
+    if (exactMatch) return exactMatch;
+  }
+
+  // 3. Match by album + artist among active candidates
+  if (srcAlbum && srcArtist) {
+    const albumMatch = candidates.find((id) => {
+      const st = hass.states[id];
+      const active = st?.state === "playing" || st?.state === "paused";
+      const attrs = st?.attributes || {};
+      return (
+        active &&
+        (attrs.media_album_name || "").trim().toLowerCase() === srcAlbum &&
+        (attrs.media_artist || "").trim().toLowerCase() === srcArtist
+      );
+    });
+    if (albumMatch) return albumMatch;
+  }
+
+  // 4. Match on title alone among active candidates
+  if (srcTitle) {
+    const titleMatch = candidates.find((id) => {
+      const st = hass.states[id];
+      const active = st?.state === "playing" || st?.state === "paused";
+      return active && (st?.attributes?.media_title || "").trim().toLowerCase() === srcTitle;
+    });
+    if (titleMatch) return titleMatch;
+  }
+
+  // 5. Fallback if only a single candidate player is currently active
+  const activeCandidates = candidates.filter((id) => {
+    const state = hass.states[id]?.state;
+    return state === "playing" || state === "paused";
+  });
+  return activeCandidates.length === 1 ? activeCandidates[0] : null;
+};
+
+class SonosQueueProvider {
+  constructor(hass, sonosEntityId) {
+    this.hass = hass;
+    this.playerId = sonosEntityId;
+    this.supportsQueue = Boolean(hass?.services?.sonos?.get_queue);
+    this.canEdit = Boolean(hass?.services?.sonos?.remove_from_queue);
+  }
+
+  async fetchQueue() {
+    if (!this.supportsQueue) return { items: [], total: 0 };
+    try {
+      const stateObj = this.hass.states[this.playerId];
+      const currentPos = Number(stateObj?.attributes?.queue_position || 0);
+      const rawPic =
+        stateObj?.attributes?.entity_picture_local ||
+        stateObj?.attributes?.entity_picture ||
+        null;
+      const activePicture =
+        rawPic && rawPic.startsWith("/") && this.hass?.hassUrl
+          ? this.hass.hassUrl(rawPic)
+          : rawPic;
+
+      const res = await this.hass.callService(
+        "sonos",
+        "get_queue",
+        {},
+        { entity_id: this.playerId },
+        false,
+        true
+      );
+      const resp = res?.response || res || {};
+      const rawList = Array.isArray(resp[this.playerId])
+        ? resp[this.playerId]
+        : Object.values(resp).find((v) => Array.isArray(v)) || [];
+
+      const total = Number(stateObj?.attributes?.queue_size || rawList.length);
+      if (!rawList.length) return { items: [], total: 0 };
+
+      let currentIdx = currentPos > 0 ? currentPos - 1 : -1;
+      if (currentIdx === -1 && stateObj?.attributes?.media_title) {
+        currentIdx = rawList.findIndex(
+          (it) => it.media_title === stateObj.attributes.media_title
+        );
+      }
+      const start = currentIdx > 2 ? currentIdx - 2 : 0;
+      const slice = rawList.slice(start, start + 15);
+
+      const items = slice.map((it, sliceIdx) => {
+        const absIdx = start + sliceIdx;
+        const isCurrent = absIdx === currentIdx;
+        return {
+          uid: `sonos:${absIdx}:${it.media_content_id || it.media_title || absIdx}`,
+          queueIndex: absIdx,
+          queueNumber: absIdx + 1,
+          title: it.media_title || "Unknown Track",
+          artist: it.media_artist || "Unknown Artist",
+          art: isCurrent ? activePicture : null,
+          isCurrent,
+          locked: false,
+        };
+      });
+
+      return { items, total };
+    } catch (err) {
+      console.warn("MediaQueueCard: Sonos queue fallback error:", err);
+      return { items: [], total: 0 };
+    }
+  }
+
+  async playItem(item) {
+    if (this.hass.services.sonos?.play_queue) {
+      await this.hass.callService("sonos", "play_queue", {
+        entity_id: this.playerId,
+        queue_position: item.queueIndex,
+      });
+    }
+  }
+
+  async clearQueue() {
+    await this.hass.callService("media_player", "clear_playlist", {
+      entity_id: this.playerId,
+    });
+  }
+
+  async applyEdits(serverItems, targetOrder, removedUids) {
+    if (!removedUids?.size || !this.hass.services.sonos?.remove_from_queue) {
+      return targetOrder.length !== serverItems.length
+        ? null
+        : "Sonos integration does not support drag reordering.";
+    }
+
+    const indicesToRemove = serverItems
+      .filter((it) => removedUids.has(it.uid))
+      .map((it) => it.queueIndex)
+      .sort((a, b) => b - a);
+
+    for (const qIdx of indicesToRemove) {
+      await this.hass.callService(
+        "sonos",
+        "remove_from_queue",
+        { queue_position: qIdx },
+        { entity_id: this.playerId }
+      );
+    }
+    return null;
+  }
+}
 
 class GenericPlayerProvider {
   constructor() {
@@ -1330,6 +1522,8 @@ class MediaQueueCard extends HTMLElement {
     } catch {
       // Ignore storage access restrictions
     }
+    this._activeFallbackProvider = null;
+    this._oppositeEntityId = null;
     this._stagedItems = null;
     this._removedUids = null;
     this._lastQueueFetchSig = null;
@@ -1375,32 +1569,108 @@ class MediaQueueCard extends HTMLElement {
   }
 
   _getProvider(stateObj) {
+    if (this._activeFallbackProvider) {
+      return this._activeFallbackProvider;
+    }
     if (isFeishinPlayer(stateObj)) {
       return new FeishinQueueProvider(this._hass, stateObj.entity_id);
     }
     if (isMusicAssistantPlayer(stateObj)) {
       return new MusicAssistantQueueProvider(this._hass, stateObj.entity_id, this._config);
     }
+    if (isSonosPlayer(this._hass, stateObj.entity_id)) {
+      return new SonosQueueProvider(this._hass, stateObj.entity_id);
+    }
     return new GenericPlayerProvider();
   }
 
   async _refreshQueue(stateObj) {
+    this._activeFallbackProvider = null;
+    const isMa = isMusicAssistantPlayer(stateObj);
+    const isSonos = !isMa && isSonosPlayer(this._hass, stateObj.entity_id);
+
     const provider = this._getProvider(stateObj);
-    if (!provider.supportsQueue) {
+    if (!provider.supportsQueue && !isSonos) {
+      this._oppositeEntityId = null;
       this._serverItems = [];
       this._queueTotal = 0;
       this._renderList(false);
       return;
     }
 
-    const sig = `${stateObj.entity_id}|${stateObj.state}|${stateObj.attributes?.media_title}|${stateObj.attributes?.queue_index}|${stateObj.attributes?.queue_length}`;
+    const siblingId = isMa
+      ? findMatchingSiblingPlayer(this._hass, stateObj.entity_id, "sonos")
+      : isSonos
+      ? findMatchingSiblingPlayer(this._hass, stateObj.entity_id, "music_assistant")
+      : null;
+
+    const siblingState = siblingId ? this._hass.states[siblingId] : null;
+    const siblingPos = siblingState?.attributes?.queue_position || "";
+    const siblingQueue = siblingState?.attributes?.active_queue || "";
+
+    const sig = `${stateObj.entity_id}|${stateObj.state}|${stateObj.attributes?.media_title}|${stateObj.attributes?.active_queue}|${stateObj.attributes?.queue_position}|${stateObj.attributes?.queue_index}|${stateObj.attributes?.queue_length}|${siblingId || ""}|${siblingPos}|${siblingQueue}`;
     if (sig === this._lastQueueFetchSig && this._serverItems) return;
     this._lastQueueFetchSig = sig;
 
-    const { items, total, artPromise } = await provider.fetchQueue();
+    let result = { items: [], total: 0 };
+    const maHasNoQueue = isMa && stateObj.attributes?.active_queue === null;
+
+    if (provider.supportsQueue && !maHasNoQueue) {
+      result = await provider.fetchQueue();
+    }
+
+    const isActive = stateObj.state === "playing" || stateObj.state === "paused";
+    if (result.items.length === 0 && isActive && siblingId) {
+      const fallbackProvider = isMa
+        ? new SonosQueueProvider(this._hass, siblingId)
+        : new MusicAssistantQueueProvider(this._hass, siblingId, this._config);
+
+      if (fallbackProvider.supportsQueue) {
+        const fallbackResult = await fallbackProvider.fetchQueue();
+        if (fallbackResult.items.length > 0) {
+          this._activeFallbackProvider = fallbackProvider;
+          result = fallbackResult;
+        }
+      }
+    }
+
+    const activeProvider = this._activeFallbackProvider || provider;
+    const primaryTargetId = this._activeFallbackProvider?.playerId || stateObj.entity_id;
+    this._oppositeEntityId =
+      siblingId && siblingId !== primaryTargetId
+        ? siblingId
+        : siblingId && primaryTargetId === siblingId
+        ? stateObj.entity_id
+        : null;
+
+    if (this._altInfoBtn) {
+      if (this._oppositeEntityId) {
+        const oppState = this._hass.states[this._oppositeEntityId];
+        const oppLabel = isMusicAssistantPlayer(oppState) ? "MA" : "Sonos";
+        this._altInfoLabelEl.textContent = oppLabel;
+        this._altInfoBtn.title = `Open ${oppState?.attributes?.friendly_name || oppLabel} (${oppLabel})`;
+        this._altInfoBtn.style.display = "inline-flex";
+      } else {
+        this._altInfoBtn.style.display = "none";
+      }
+    }
+
+    const allEntities = getConfiguredEntities(this._config);
+    const showNav = allEntities.length > 1;
+    if (this._playerBarEl) {
+      this._playerBarEl.style.display = showNav || this._oppositeEntityId ? "flex" : "none";
+      const navEl = this.shadowRoot.querySelector(".mq-player-nav");
+      if (navEl) navEl.style.display = showNav ? "flex" : "none";
+      if (showNav || this._oppositeEntityId) {
+        this._playerNameEl.textContent =
+          stateObj.attributes?.friendly_name || stateObj.entity_id;
+      }
+    }
+
+    const { items, total, artPromise } = result;
     this._serverItems = items;
     this._queueTotal = total;
-    this._canEdit = Boolean(provider.canEdit);
+    this._canEdit = Boolean(activeProvider.canEdit);
     if (!this._stagedItems) {
       this._renderList(true);
     }
@@ -1513,20 +1783,26 @@ class MediaQueueCard extends HTMLElement {
     }
   }
 
-  _openMoreInfo() {
-    const entityId = this._getActiveEntityId();
-    if (!entityId) return;
-    const action = this._config?.tap_action?.action || "more-info";
+  _openMoreInfo(overrideEntityId = null) {
+    const primaryTarget =
+      overrideEntityId ||
+      this._activeFallbackProvider?.playerId ||
+      this._getActiveEntityId();
+    if (!primaryTarget) return;
+
+    const action = overrideEntityId
+      ? "more-info"
+      : this._config?.tap_action?.action || "more-info";
     if (action === "none") return;
     if (action === "toggle") {
       this._hass.callService("media_player", "media_play_pause", {
-        entity_id: entityId,
+        entity_id: primaryTarget,
       });
       return;
     }
     this.dispatchEvent(
       new CustomEvent("hass-more-info", {
-        detail: { entityId },
+        detail: { entityId: primaryTarget },
         bubbles: true,
         composed: true,
       })
@@ -1670,6 +1946,26 @@ class MediaQueueCard extends HTMLElement {
           .mq-nav-btn:hover {
             color: var(--primary-text-color);
             background: rgba(150, 150, 150, 0.14);
+          }
+          .mq-alt-info-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            height: 26px;
+            padding: 0 8px;
+            border: none;
+            border-radius: 9999px;
+            background: color-mix(in srgb, var(--mq-accent, var(--primary-color)) 14%, transparent);
+            color: var(--mq-accent, var(--primary-color));
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: background 0.15s ease;
+          }
+          .mq-alt-info-btn:hover {
+            background: color-mix(in srgb, var(--mq-accent, var(--primary-color)) 24%, transparent);
           }
           .np-hero {
             display: flex;
@@ -1935,6 +2231,10 @@ class MediaQueueCard extends HTMLElement {
           <ha-ripple></ha-ripple>
             <div class="mq-player-bar" style="display: none;">
               <span class="mq-player-name"></span>
+              <button type="button" class="mq-alt-info-btn" style="display: none;" title="Open linked player details">
+                <ha-icon icon="mdi:swap-horizontal" style="--mdc-icon-size: 14px;"></ha-icon>
+                <span class="mq-alt-info-label"></span>
+              </button>
               <div class="mq-player-nav">
                 <button type="button" class="mq-nav-btn mq-prev-player" title="Previous speaker">
                   <ha-icon icon="mdi:chevron-left" style="--mdc-icon-size: 20px;"></ha-icon>
@@ -1943,7 +2243,7 @@ class MediaQueueCard extends HTMLElement {
                   <ha-icon icon="mdi:chevron-right" style="--mdc-icon-size: 20px;"></ha-icon>
                 </button>
               </div>
-            </div>          
+            </div>         
             <div class="np-hero">
               <div class="np-art-wrap">
                 <img class="np-art" alt="" style="display: none;" />
@@ -1980,6 +2280,14 @@ class MediaQueueCard extends HTMLElement {
       this._cardEl = this.shadowRoot.querySelector("ha-card");
       this._playerBarEl = this.shadowRoot.querySelector(".mq-player-bar");
       this._playerNameEl = this.shadowRoot.querySelector(".mq-player-name");
+      this._altInfoBtn = this.shadowRoot.querySelector(".mq-alt-info-btn");
+      this._altInfoLabelEl = this.shadowRoot.querySelector(".mq-alt-info-label");
+      this._altInfoBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (this._oppositeEntityId) {
+          this._openMoreInfo(this._oppositeEntityId);
+        }
+      });
       this.shadowRoot
         .querySelector(".mq-prev-player")
         .addEventListener("click", () => this._cyclePlayer(-1));
@@ -2056,8 +2364,10 @@ class MediaQueueCard extends HTMLElement {
 
     const allEntities = getConfiguredEntities(this._config);
     const hasMultiple = allEntities.length > 1;
-    this._playerBarEl.style.display = hasMultiple ? "flex" : "none";
-    if (hasMultiple) {
+    const showPlayerBar = hasMultiple || Boolean(this._oppositeEntityId);
+    this._playerBarEl.style.display = showPlayerBar ? "flex" : "none";
+    this.shadowRoot.querySelector(".mq-player-nav").style.display = hasMultiple ? "flex" : "none";
+    if (showPlayerBar) {
       this._playerNameEl.textContent = attrs.friendly_name || activeEntityId;
     }
 
