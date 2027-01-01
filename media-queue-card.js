@@ -1470,6 +1470,7 @@ class MediaQueueCard extends HTMLElement {
       : `hui-${rawType}-card-feature`;
 
     const el = document.createElement(tag);
+    el._mqConfig = featureConfig;
     if (typeof el.setConfig === "function") {
       el.setConfig(featureConfig);
     }
@@ -2267,12 +2268,31 @@ class MediaQueueCard extends HTMLElement {
 
   _syncFeatureVisibility(el) {
     if (!el) return;
+    const cfg = el._mqConfig;
+    const isCustomPlayback =
+      cfg?.type === "media-player-playback" && Array.isArray(cfg.controls);
+
     const update = () => {
-      // Temporarily clear display so we can measure natural height
       el.style.display = "";
       const hasHeight = el.getBoundingClientRect().height > 0;
+
+      if (!hasHeight && isCustomPlayback && !el._mqUsingFallbackControls) {
+        el._mqUsingFallbackControls = true;
+        if (typeof el.setConfig === "function") {
+          el.setConfig({ ...cfg, controls: undefined });
+        }
+        return;
+      }
+
       el.style.display = hasHeight ? "" : "none";
     };
+
+    if (isCustomPlayback && el._mqUsingFallbackControls) {
+      el._mqUsingFallbackControls = false;
+      if (typeof el.setConfig === "function") {
+        el.setConfig(cfg);
+      }
+    }
 
     requestAnimationFrame(update);
 
