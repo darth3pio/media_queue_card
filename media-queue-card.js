@@ -2267,17 +2267,18 @@ class MediaQueueCard extends HTMLElement {
 
   _syncFeatureVisibility(el) {
     if (!el) return;
-    const hasContent = el.shadowRoot
-      ? el.shadowRoot.childElementCount > 0
-      : el.childElementCount > 0;
-    el.style.display = hasContent ? "" : "none";
+    const update = () => {
+      // Temporarily clear display so we can measure natural height
+      el.style.display = "";
+      const hasHeight = el.getBoundingClientRect().height > 0;
+      el.style.display = hasHeight ? "" : "none";
+    };
+
+    requestAnimationFrame(update);
 
     if (el.shadowRoot && !el._mqObserver) {
-      el._mqObserver = new MutationObserver(() => {
-        const visible = el.shadowRoot.childElementCount > 0;
-        el.style.display = visible ? "" : "none";
-      });
-      el._mqObserver.observe(el.shadowRoot, { childList: true });
+      el._mqObserver = new MutationObserver(() => requestAnimationFrame(update));
+      el._mqObserver.observe(el.shadowRoot, { childList: true, subtree: true });
     }
   }
 
