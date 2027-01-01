@@ -1498,6 +1498,32 @@ class MediaQueueCard extends HTMLElement {
     );
   }
 
+  async _loadThumbnailViaWS(entityId, expectedArtUrl) {
+    if (!this._hass || !entityId) return;
+    try {
+      const res = await this._hass.callWS({
+        type: "media_player_thumbnail",
+        entity_id: entityId,
+      });
+      if (!res?.content || this._lastArt !== expectedArtUrl) return;
+      const dataUrl = `data:${res.content_type || "image/jpeg"};base64,${res.content}`;
+      this._artEl.src = dataUrl;
+
+      const accentMode = this._config?.color || "auto";
+      if (accentMode === "auto" || accentMode === "album") {
+        const isDark = Boolean(this._hass?.themes?.darkMode);
+        const extracted = await extractAlbumAccent(dataUrl, isDark);
+        if (this._lastArt === expectedArtUrl && extracted) {
+          this._extractedAccent = extracted;
+          this._cardEl.style.setProperty("--mq-accent", extracted);
+          this._syncSeekAccent(extracted);
+        }
+      }
+    } catch {
+      // Keep fallback music icon visible
+    }
+  }
+
   _render() {
     if (!this._hass || !this._config) return;
     const activeEntityId = this._getActiveEntityId();
@@ -1968,9 +1994,17 @@ class MediaQueueCard extends HTMLElement {
         );
       }
 
+      this._artEl.addEventListener("load", () => {
+        this._artEl.style.display = "block";
+        this._fallbackEl.style.display = "none";
+      });
       this._artEl.addEventListener("error", () => {
         this._artEl.style.display = "none";
         this._fallbackEl.style.display = "flex";
+        if (!this._triedWsThumb && this._lastArt) {
+          this._triedWsThumb = true;
+          this._loadThumbnailViaWS(this._getActiveEntityId(), this._lastArt);
+        }
       });
       this._clearBtn.addEventListener("click", () => this._clearQueue());
       this.shadowRoot
@@ -2015,13 +2049,15 @@ class MediaQueueCard extends HTMLElement {
       if (this._lastArt !== artUrl || this._lastColorSetting !== accentMode) {
         this._lastArt = artUrl;
         this._lastColorSetting = accentMode;
+        this._triedWsThumb = false;
+        this._artEl.style.display = "none";
+        this._fallbackEl.style.display = "flex";
         this._artEl.src = artUrl;
         this._extractedAccent = null;
 
         if (useAlbumArt) {
           extractAlbumAccent(artUrl, isDark).then((extracted) => {
-            const currentSetting =
-              this._config.color || "auto";
+            const currentSetting = this._config.color || "auto";
             if (
               this._lastArt === artUrl &&
               currentSetting === accentMode &&
@@ -2034,10 +2070,9 @@ class MediaQueueCard extends HTMLElement {
           });
         }
       }
-      this._artEl.style.display = "block";
-      this._fallbackEl.style.display = "none";
     } else {
       this._lastArt = "";
+      this._triedWsThumb = false;
       this._extractedAccent = null;
       this._artEl.style.display = "none";
       this._fallbackEl.style.display = "flex";
