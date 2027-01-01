@@ -1264,10 +1264,54 @@ const isSonosPlayer = (hass, entityId) => {
   );
 };
 
-const findMatchingSiblingPlayer = (hass, sourcePlayerId, targetDomain) => {
+const getLinkableCandidates = (hass, speakerId) => {
+  if (!hass?.states || !speakerId) return [];
+  const stateObj = hass.states[speakerId];
+  if (!stateObj) return [];
+
+  const isMa = isMusicAssistantPlayer(stateObj);
+  const isSonos = !isMa && isSonosPlayer(hass, speakerId);
+
+  if (isMa) {
+    const devId = hass.entities?.[speakerId]?.device_id;
+    const dev = devId ? hass.devices?.[devId] : null;
+    const mfr = String(dev?.manufacturer || "").toLowerCase();
+    const model = String(dev?.model || "").toLowerCase();
+    const looksLikeSonos =
+      mfr.includes("sonos") || model.includes("sonos") || speakerId.includes("sonos");
+
+    if (!looksLikeSonos) return [];
+
+    return Object.keys(hass.states).filter(
+      (id) => id !== speakerId && isSonosPlayer(hass, id)
+    );
+  }
+
+  if (isSonos) {
+    return Object.keys(hass.states).filter((id) => {
+      if (id === speakerId || !isMusicAssistantPlayer(hass.states[id])) return false;
+      const devId = hass.entities?.[id]?.device_id;
+      const dev = devId ? hass.devices?.[devId] : null;
+      const mfr = String(dev?.manufacturer || "").toLowerCase();
+      return !mfr || mfr.includes("sonos") || id.includes("sonos");
+    });
+  }
+
+  return [];
+};
+
+const findMatchingSiblingPlayer = (hass, sourcePlayerId, targetDomain, config = null) => {
   if (!hass?.states) return null;
+  const explicit = config?.linked_players?.[sourcePlayerId];
+  if (explicit && hass.states[explicit]) {
+    return explicit;
+  }
+
   const srcState = hass.states[sourcePlayerId];
   if (!srcState) return null;
+
+  const srcActive = srcState.state === "playing" || srcState.state === "paused";
+  if (!srcActive) return null;
 
   const srcAttrs = srcState.attributes || {};
   const srcTitle = (srcAttrs.media_title || "").trim().toLowerCase();
@@ -1277,14 +1321,16 @@ const findMatchingSiblingPlayer = (hass, sourcePlayerId, targetDomain) => {
 
   const candidates = Object.keys(hass.states).filter((id) => {
     if (!id.startsWith("media_player.") || id === sourcePlayerId) return false;
+    const st = hass.states[id];
+    const active = st?.state === "playing" || st?.state === "paused";
+    if (!active) return false;
     return targetDomain === "sonos"
       ? isSonosPlayer(hass, id)
-      : isMusicAssistantPlayer(hass.states[id]);
+      : isMusicAssistantPlayer(st);
   });
 
   if (!candidates.length) return null;
 
-  // 1. Match by shared/embedded media_content_id
   if (srcContentId && srcContentId.length >= 8) {
     const idMatch = candidates.find((id) => {
       const candId = String(hass.states[id]?.attributes?.media_content_id || "").trim();
@@ -1293,7 +1339,6 @@ const findMatchingSiblingPlayer = (hass, sourcePlayerId, targetDomain) => {
     if (idMatch) return idMatch;
   }
 
-  // 2. Match by currently playing title + artist
   if (srcTitle && srcArtist) {
     const exactMatch = candidates.find((id) => {
       const attrs = hass.states[id]?.attributes || {};
@@ -1305,14 +1350,10 @@ const findMatchingSiblingPlayer = (hass, sourcePlayerId, targetDomain) => {
     if (exactMatch) return exactMatch;
   }
 
-  // 3. Match by album + artist among active candidates
   if (srcAlbum && srcArtist) {
     const albumMatch = candidates.find((id) => {
-      const st = hass.states[id];
-      const active = st?.state === "playing" || st?.state === "paused";
-      const attrs = st?.attributes || {};
+      const attrs = hass.states[id]?.attributes || {};
       return (
-        active &&
         (attrs.media_album_name || "").trim().toLowerCase() === srcAlbum &&
         (attrs.media_artist || "").trim().toLowerCase() === srcArtist
       );
@@ -1320,22 +1361,15 @@ const findMatchingSiblingPlayer = (hass, sourcePlayerId, targetDomain) => {
     if (albumMatch) return albumMatch;
   }
 
-  // 4. Match on title alone among active candidates
   if (srcTitle) {
     const titleMatch = candidates.find((id) => {
-      const st = hass.states[id];
-      const active = st?.state === "playing" || st?.state === "paused";
-      return active && (st?.attributes?.media_title || "").trim().toLowerCase() === srcTitle;
+      const attrs = hass.states[id]?.attributes || {};
+      return (attrs.media_title || "").trim().toLowerCase() === srcTitle;
     });
     if (titleMatch) return titleMatch;
   }
 
-  // 5. Fallback if only a single candidate player is currently active
-  const activeCandidates = candidates.filter((id) => {
-    const state = hass.states[id]?.state;
-    return state === "playing" || state === "paused";
-  });
-  return activeCandidates.length === 1 ? activeCandidates[0] : null;
+  return null;
 };
 
 class SonosQueueProvider {
@@ -1548,6 +1582,10 @@ class MediaQueueCard extends HTMLElement {
     }
     this._activeFallbackProvider = null;
     this._oppositeEntityId = null;
+    this._pendingMoreInfoTarget = null;
+    if (this._altInfoBtn) {
+      this._altInfoBtn.style.display = "none";
+    }
     this._stagedItems = null;
     this._removedUids = null;
     this._lastQueueFetchSig = null;
@@ -1589,7 +1627,7 @@ class MediaQueueCard extends HTMLElement {
     clearTimeout(this._errorTimer);
     this._errorTimer = setTimeout(() => {
       if (this._errorEl) this._errorEl.style.display = "none";
-    }, 5000);
+    }, CARD_TUNING.errorToastMs);
   }
 
   _getProvider(stateObj) {
@@ -1612,6 +1650,12 @@ class MediaQueueCard extends HTMLElement {
     const isMa = isMusicAssistantPlayer(stateObj);
     const isSonos = !isMa && isSonosPlayer(this._hass, stateObj.entity_id);
 
+    const siblingId = isMa
+      ? findMatchingSiblingPlayer(this._hass, stateObj.entity_id, "sonos", this._config)
+      : isSonos
+      ? findMatchingSiblingPlayer(this._hass, stateObj.entity_id, "music_assistant", this._config)
+      : null;
+
     const baseProvider = isFeishinPlayer(stateObj)
       ? new FeishinQueueProvider(this._hass, stateObj.entity_id)
       : isMa
@@ -1628,12 +1672,6 @@ class MediaQueueCard extends HTMLElement {
       this._renderList(false);
       return;
     }
-
-    const siblingId = isMa
-      ? findMatchingSiblingPlayer(this._hass, stateObj.entity_id, "sonos")
-      : isSonos
-      ? findMatchingSiblingPlayer(this._hass, stateObj.entity_id, "music_assistant")
-      : null;
 
     const siblingState = siblingId ? this._hass.states[siblingId] : null;
     const siblingPos = siblingState?.attributes?.queue_position || "";
@@ -1722,7 +1760,7 @@ class MediaQueueCard extends HTMLElement {
     try {
       await this._getProvider(stateObj).playItem(item);
       this._lastQueueFetchSig = null;
-      setTimeout(() => this._refreshQueue(stateObj), 300);
+      setTimeout(() => this._refreshQueue(stateObj), CARD_TUNING.queueSettleDelayMs);
     } catch (err) {
       this._showError(err?.message || "Unable to play selected track.");
     }
@@ -1737,7 +1775,7 @@ class MediaQueueCard extends HTMLElement {
         Confirm?
       `;
       clearTimeout(this._confirmTimer);
-      this._confirmTimer = setTimeout(() => this._resetClearBtn(), 3000);
+      this._confirmTimer = setTimeout(() => this._resetClearBtn(), CARD_TUNING.clearConfirmMs);
       return;
     }
 
@@ -3131,6 +3169,16 @@ class MediaQueueCardEditor extends HTMLElement {
             color: var(--primary-color);
             background: color-mix(in srgb, var(--primary-color) 14%, transparent);
           }
+          .linked-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+          }
+          .linked-helper {
+            font-size: 12px;
+            line-height: 1.35;
+            color: var(--secondary-text-color);
+          }
         </style>      
         <div class="main-editor">
         <ha-expansion-panel outlined>
@@ -3218,6 +3266,18 @@ class MediaQueueCardEditor extends HTMLElement {
           </div>
           <div class="ma-slot"></div>
         </ha-expansion-panel>
+        <ha-expansion-panel outlined class="linked-panel" style="display: none;">
+          <div slot="header" class="panel-header">
+            <ha-icon icon="mdi:link-variant"></ha-icon>
+            <span>Linked Players (Optional)</span>
+          </div>
+          <div class="linked-stack">
+            <div class="linked-helper">
+              Pair a speaker with its sibling entity (e.g. Music Assistant ↔ Sonos) for instant queue fallback and one-tap switching.
+            </div>
+            <div class="linked-list"></div>
+          </div>
+        </ha-expansion-panel>
         </div>
         <div class="sub-editor-slot" style="display: none;"></div>
       `;
@@ -3248,6 +3308,19 @@ class MediaQueueCardEditor extends HTMLElement {
         } else {
           next.entities = selected;
           next.entity = selected[0];
+        }
+        if (next.linked_players && typeof next.linked_players === "object") {
+          const pruned = {};
+          for (const id of selected) {
+            if (next.linked_players[id]) {
+              pruned[id] = next.linked_players[id];
+            }
+          }
+          if (Object.keys(pruned).length > 0) {
+            next.linked_players = pruned;
+          } else {
+            delete next.linked_players;
+          }
         }
         this._emitConfig(next);
       });
@@ -3554,6 +3627,69 @@ class MediaQueueCardEditor extends HTMLElement {
         ma_url: this._config?.ma_url || "",
         ma_token: this._config?.ma_token || "",
       };
+    }
+    const linkedPanel = this.shadowRoot.querySelector(".linked-panel");
+    const linkedListEl = this.shadowRoot.querySelector(".linked-list");
+    if (linkedPanel && linkedListEl) {
+      const linkableSpeakers = configuredList
+        .map((id) => ({ id, candidates: getLinkableCandidates(this._hass, id) }))
+        .filter((entry) => entry.candidates.length > 0);
+
+      linkedPanel.style.display = linkableSpeakers.length > 0 ? "block" : "none";
+
+      const sig = JSON.stringify(linkableSpeakers);
+      if (this._lastLinkedSig !== sig) {
+        this._lastLinkedSig = sig;
+        linkedListEl.innerHTML = "";
+        this._linkedForms = {};
+
+        linkableSpeakers.forEach(({ id: speakerId, candidates }) => {
+          const friendly =
+            this._hass?.states?.[speakerId]?.attributes?.friendly_name || speakerId;
+          const form = document.createElement("ha-form");
+          form.schema = [
+            {
+              name: "target",
+              selector: {
+                entity: {
+                  domain: "media_player",
+                  include_entities: candidates,
+                },
+              },
+            },
+          ];
+          form.computeLabel = () => `${friendly} (${speakerId})`;
+          form.addEventListener("value-changed", (ev) => {
+            ev.stopPropagation();
+            const chosen = ev.detail.value?.target || "";
+            const nextLinks = { ...(this._config?.linked_players || {}) };
+            if (chosen) {
+              nextLinks[speakerId] = chosen;
+            } else {
+              delete nextLinks[speakerId];
+            }
+            const next = { ...this._config };
+            if (Object.keys(nextLinks).length > 0) {
+              next.linked_players = nextLinks;
+            } else {
+              delete next.linked_players;
+            }
+            this._emitConfig(next);
+          });
+          linkedListEl.appendChild(form);
+          this._linkedForms[speakerId] = form;
+        });
+      }
+
+      linkableSpeakers.forEach(({ id: speakerId }) => {
+        const form = this._linkedForms?.[speakerId];
+        if (form) {
+          if (this._hass) form.hass = this._hass;
+          form.data = {
+            target: this._config?.linked_players?.[speakerId] || "",
+          };
+        }
+      });
     }
     this._addFeatureForm.schema = [
       {
