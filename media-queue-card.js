@@ -1800,6 +1800,7 @@ class MediaQueueCard extends HTMLElement {
       });
       return;
     }
+    this._pendingMoreInfoTarget = primaryTarget;
     this.dispatchEvent(
       new CustomEvent("hass-more-info", {
         detail: { entityId: primaryTarget },
@@ -2319,6 +2320,27 @@ class MediaQueueCard extends HTMLElement {
         }
         this._openMoreInfo();
       });
+      this._cardEl.addEventListener(
+        "hass-more-info",
+        (e) => {
+          const target =
+            this._pendingMoreInfoTarget ||
+            this._activeFallbackProvider?.playerId ||
+            this._getActiveEntityId();
+          this._pendingMoreInfoTarget = null;
+          if (target && e.detail?.entityId !== target) {
+            e.stopPropagation();
+            this.dispatchEvent(
+              new CustomEvent("hass-more-info", {
+                detail: { entityId: target },
+                bubbles: true,
+                composed: true,
+              })
+            );
+          }
+        },
+        { capture: true }
+      );
 
       const ripple = this._cardEl.querySelector("ha-ripple");
       if (ripple) {
