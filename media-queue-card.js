@@ -890,13 +890,66 @@ class FeishinQueueProvider {
 
 const maArtCache = new Map();
 
+const rewriteMaImageUrl = (rawUrl, maUrl, maToken) => {
+  if (!rawUrl) return null;
+  let url = typeof rawUrl === "string" ? rawUrl : rawUrl.path || rawUrl.url || null;
+  if (!url) return null;
+  if (url.includes("/imageproxy/") && url.includes("size=0")) {
+    url = url.replace("size=0", "size=256");
+  }
+  if (maUrl && url.includes("/imageproxy/")) {
+    try {
+      const parsed = new URL(url, maUrl);
+      const base = new URL(maUrl.replace(/\/+$/, ""));
+      parsed.protocol = base.protocol;
+      parsed.host = base.host;
+      if (maToken) {
+        parsed.searchParams.set("token", maToken);
+      }
+      return parsed.toString();
+    } catch {
+      return url;
+    }
+  }
+  return url;
+};
+
 class MusicAssistantQueueProvider {
-  constructor(hass, playerId) {
+  constructor(hass, playerId, config = {}) {
     this.hass = hass;
     this.playerId = playerId;
+    this.maUrl = (config?.ma_url || "").trim().replace(/\/+$/, "");
+    this.maToken = (config?.ma_token || "").trim();
+    this.hasDirectApi = Boolean(this.maUrl && this.maToken);
     this.hasMassQueue = Boolean(hass?.services?.mass_queue);
     this.supportsQueue = true;
-    this.canEdit = this.hasMassQueue;
+    this.canEdit = this.hasDirectApi || this.hasMassQueue;
+  }
+
+  _getMaQueueId() {
+    const attrs = this.hass?.states[this.playerId]?.attributes || {};
+    return attrs.active_queue || attrs.queue_id || null;
+  }
+
+  async _callMaApi(command, args = {}) {
+    const res = await fetch(`${this.maUrl}/api`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${this.maToken}`,
+      },
+      body: JSON.stringify({
+        message_id: String(Date.now()),
+        command,
+        args,
+      }),
+    });
+    if (!res.ok) throw new Error(`Music Assistant API error (${res.status})`);
+    const data = await res.json();
+    if (data?.error_code) {
+      throw new Error(data.details || `Music Assistant error (${data.error_code})`);
+    }
+    return data?.result ?? data;
   }
 
   _extractImage(item, media) {
@@ -908,11 +961,7 @@ class MusicAssistantQueueProvider {
       media?.metadata?.images?.[0] ||
       media?.album?.metadata?.images?.[0] ||
       media?.album?.discart_image;
-    let url = !img ? null : typeof img === "string" ? img : img.path || img.url || null;
-    if (url && url.includes("/imageproxy/") && url.includes("size=0")) {
-      url = url.replace("size=0", "size=256");
-    }
-    return url;
+    return rewriteMaImageUrl(img, this.maUrl, this.maToken);
   }
 
   _mapCoreMaItem(item, isCurrent = false, queueNumber = null, locked = false) {
@@ -935,6 +984,7 @@ class MusicAssistantQueueProvider {
 
     return {
       uid: item.queue_item_id || item.uri || title,
+      queueIndex: typeof queueNumber === "number" ? queueNumber - 1 : null,
       queueNumber,
       title,
       artist: resolvedArtist,
@@ -967,6 +1017,35 @@ class MusicAssistantQueueProvider {
       const playerState = this.hass?.states[this.playerId];
       const activePicture = playerState?.attributes?.entity_picture || null;
 
+      if (this.hasDirectApi) {
+        const queueId = this._getMaQueueId();
+        if (queueId) {
+          const queueState = await this._callMaApi("player_queues/get", { queue_id: queueId });
+          const currentIdx = Number(queueState?.current_index ?? 0);
+          const totalCount = Number(queueState?.items ?? 0);
+          const currentId = queueState?.current_item?.queue_item_id || null;
+          const offset = Math.max(0, currentIdx - 2);
+
+          const rawItems = await this._callMaApi("player_queues/items", {
+            queue_id: queueId,
+            limit: 12,
+            offset,
+          });
+          if (Array.isArray(rawItems) && rawItems.length > 0) {
+            const items = rawItems
+              .map((it, idx) => {
+                const absIdx = offset + idx;
+                const isCurrent = Boolean(currentId && it.queue_item_id === currentId);
+                const mapped = this._mapCoreMaItem(it, isCurrent, absIdx + 1, !(absIdx > currentIdx));
+                if (mapped && !mapped.art && isCurrent && activePicture) mapped.art = activePicture;
+                return mapped;
+              })
+              .filter(Boolean);
+            return { items, total: totalCount || items.length, artPromise: this._resolveMissingArt(rawItems, items) };
+          }
+        }
+      }
+
       const meta = await this._fetchCoreQueue(0, 0);
       const currentIdx = Number(meta?.current_index ?? 0);
       const totalCount = typeof meta?.items === "number" ? meta.items : 0;
@@ -978,55 +1057,30 @@ class MusicAssistantQueueProvider {
         const items = paged.queue_items
           .map((it, idx) => {
             const absIdx = offset + idx;
-            const isCurrent = Boolean(
-              currentId && it.queue_item_id === currentId
-            );
-            const isLocked = !(absIdx > currentIdx);
-            const mapped = this._mapCoreMaItem(
-              it,
-              isCurrent,
-              absIdx + 1,
-              isLocked
-            );
-            if (mapped && isCurrent && activePicture) {
+            const isCurrent = Boolean(currentId && it.queue_item_id === currentId);
+            const mapped = this._mapCoreMaItem(it, isCurrent, absIdx + 1, !(absIdx > currentIdx));
+            if (mapped && isCurrent && activePicture && (!this.maUrl || !mapped.art)) {
               mapped.art = activePicture;
             }
             return mapped;
           })
           .filter(Boolean);
-
-        const artPromise = this._resolveMissingArt(paged.queue_items, items);
-
-        return {
-          items,
-          total: totalCount || items.length,
-          artPromise,
-        };
+        return { items, total: totalCount || items.length, artPromise: this._resolveMissingArt(paged.queue_items, items) };
       }
 
-      const currentItem = this._mapCoreMaItem(
-        meta.current_item,
-        true,
-        currentIdx + 1,
-        true
-      );
-      if (currentItem && !currentItem.art) {
+      const currentItem = this._mapCoreMaItem(meta.current_item, true, currentIdx + 1, true);
+      if (currentItem && activePicture && (!this.maUrl || !currentItem.art)) {
         currentItem.art = activePicture;
       }
-
       const nextId = meta?.next_item?.queue_item_id || null;
       const nextItem =
         nextId && nextId !== currentId
           ? this._mapCoreMaItem(meta.next_item, false, currentIdx + 2, false)
           : null;
-
       const fallbackItems = [currentItem, nextItem].filter(Boolean);
-      return {
-        items: fallbackItems,
-        total: totalCount || fallbackItems.length,
-      };
+      return { items: fallbackItems, total: totalCount || fallbackItems.length };
     } catch (err) {
-      console.warn("MediaQueueCard: music_assistant.get_queue error:", err);
+      console.warn("MediaQueueCard: Music Assistant queue error:", err);
       return { items: [], total: 0 };
     }
   }
@@ -1134,6 +1188,16 @@ class MusicAssistantQueueProvider {
   }
 
   async playItem(item) {
+    if (this.hasDirectApi) {
+      const queueId = this._getMaQueueId();
+      if (queueId && typeof item.queueIndex === "number") {
+        await this._callMaApi("player_queues/play_index", {
+          queue_id: queueId,
+          index: item.queueIndex,
+        });
+        return;
+      }
+    }
     if (this.hasMassQueue && this.hass.services.mass_queue.play_queue_item) {
       try {
         await this.hass.callService(
@@ -1144,20 +1208,62 @@ class MusicAssistantQueueProvider {
           false
         );
       } catch (err) {
-        throw new Error(
-          this._formatMassQueueError(err, "Unable to play selected track.")
-        );
+        throw new Error(this._formatMassQueueError(err, "Unable to play selected track."));
       }
     }
   }
 
   async clearQueue() {
-    await this.hass.callService("media_player", "clear_playlist", {
-      entity_id: this.playerId,
-    });
+    if (this.hasDirectApi) {
+      const queueId = this._getMaQueueId();
+      if (queueId) {
+        await this._callMaApi("player_queues/clear", { queue_id: queueId });
+        return;
+      }
+    }
+    await this.hass.callService("media_player", "clear_playlist", { entity_id: this.playerId });
   }
 
   async applyEdits(serverItems, targetOrder, removedUids) {
+    if (this.hasDirectApi) {
+      const queueId = this._getMaQueueId();
+      if (!queueId) return "Unable to determine active Music Assistant queue.";
+      let working = [...serverItems];
+      let lastError = null;
+
+      if (removedUids?.size > 0) {
+        for (const uid of removedUids) {
+          try {
+            await this._callMaApi("player_queues/delete_item", {
+              queue_id: queueId,
+              item_id_or_index: uid,
+            });
+            working = working.filter((x) => x.uid !== uid);
+          } catch (err) {
+            lastError = err?.message || "Some tracks cannot be removed.";
+          }
+        }
+      }
+
+      for (let i = 0; i < targetOrder.length; i++) {
+        const wantedUid = targetOrder[i].uid;
+        const currentIdx = working.findIndex((x) => x.uid === wantedUid);
+        if (currentIdx === -1 || currentIdx === i) continue;
+        try {
+          await this._callMaApi("player_queues/move_item", {
+            queue_id: queueId,
+            queue_item_id: wantedUid,
+            pos_shift: i - currentIdx,
+          });
+          const [moved] = working.splice(currentIdx, 1);
+          working.splice(i, 0, moved);
+        } catch (err) {
+          lastError = err?.message || "Some tracks cannot be moved.";
+        }
+      }
+      return lastError;
+    }
+
     if (!this.hasMassQueue) return null;
     const mqServices = this.hass.services.mass_queue;
     let working = [...serverItems];
@@ -1187,7 +1293,6 @@ class MusicAssistantQueueProvider {
       const wantedUid = targetOrder[i].uid;
       let currentIdx = working.findIndex((x) => x.uid === wantedUid);
       if (currentIdx === -1 || currentIdx === i) continue;
-
       try {
         while (currentIdx > i && mqServices.move_queue_item_up) {
           await this.hass.callService(
@@ -1201,7 +1306,6 @@ class MusicAssistantQueueProvider {
           currentIdx -= 1;
           working.splice(currentIdx, 0, moved);
         }
-
         while (i > currentIdx && mqServices.move_queue_item_down) {
           await this.hass.callService(
             "mass_queue",
@@ -1221,7 +1325,6 @@ class MusicAssistantQueueProvider {
         );
       }
     }
-
     return lastError;
   }
 }
@@ -1346,7 +1449,7 @@ class MediaQueueCard extends HTMLElement {
       return new FeishinQueueProvider(this._hass, stateObj.entity_id);
     }
     if (isMusicAssistantPlayer(stateObj)) {
-      return new MusicAssistantQueueProvider(this._hass, stateObj.entity_id);
+      return new MusicAssistantQueueProvider(this._hass, stateObj.entity_id, this._config);
     }
     return new GenericPlayerProvider();
   }
@@ -1540,11 +1643,15 @@ class MediaQueueCard extends HTMLElement {
         (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
     const album = isRadio ? "" : attrs.media_album_name || "";
     let artUrl = attrs.entity_picture || attrs.media_image_url || "";
-    const isPrivateHttp =
-      window.location?.protocol === "https:" &&
-      /^http:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.)/i.test(artUrl);
-    if (isPrivateHttp) {
-      artUrl = this._buildProxyArtUrl(stateObj, artUrl);
+    if (this._config?.ma_url && artUrl.includes("/imageproxy/")) {
+      artUrl = rewriteMaImageUrl(artUrl, this._config.ma_url, this._config.ma_token);
+    } else {
+      const isPrivateHttp =
+        window.location?.protocol === "https:" &&
+        /^http:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.)/i.test(artUrl);
+      if (isPrivateHttp) {
+        artUrl = this._buildProxyArtUrl(stateObj, artUrl);
+      }
     }
     const isDark = Boolean(this._hass?.themes?.darkMode);
     const accentMode = this._config.color || "auto";
@@ -2259,6 +2366,7 @@ class MediaQueueCardEditor extends HTMLElement {
     if (this._nameForm) this._nameForm.hass = hass;
     if (this._interactionsForm) this._interactionsForm.hass = hass;
     if (this._addFeatureForm) this._addFeatureForm.hass = hass;
+    if (this._maForm) this._maForm.hass = hass;
   }
 
   _emitConfig(newConfig) {
@@ -2733,6 +2841,13 @@ class MediaQueueCardEditor extends HTMLElement {
             </div>
           </div>
         </ha-expansion-panel>
+        <ha-expansion-panel outlined class="ma-panel" style="display: none;">
+          <div slot="header" class="panel-header">
+            <ha-icon icon="mdi:music-box-multiple"></ha-icon>
+            <span>Music Assistant (Optional)</span>
+          </div>
+          <div class="ma-slot"></div>
+        </ha-expansion-panel>
         </div>
         <div class="sub-editor-slot" style="display: none;"></div>
       `;
@@ -2850,6 +2965,27 @@ class MediaQueueCardEditor extends HTMLElement {
       
       // 5. "+ Add feature" dropdown
       this._addFeatureForm = document.createElement("ha-form");
+      this._maForm = document.createElement("ha-form");
+      this._maForm.schema = [
+        { name: "ma_url", selector: { text: { type: "url" } } },
+        { name: "ma_token", selector: { text: { type: "password" } } },
+      ];
+      this._maForm.computeLabel = (s) =>
+        s.name === "ma_url"
+          ? "Music Assistant URL (e.g. https://example.com)"
+          : "Long-Lived Access Token";
+      this._maForm.computeHelper = (s) =>
+        s.name === "ma_token"
+          ? "Optional. Enables direct HTTPS queue editing and off-LAN cover art."
+          : "";
+      this._maForm.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        const next = { ...this._config, ...ev.detail.value };
+        if (!next.ma_url) delete next.ma_url;
+        if (!next.ma_token) delete next.ma_token;
+        this._emitConfig(next);
+      });
+      this.shadowRoot.querySelector(".ma-slot").appendChild(this._maForm);
       this._addFeatureForm.computeLabel = () => "Add feature";
       this._addFeatureForm.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
@@ -3037,6 +3173,18 @@ class MediaQueueCardEditor extends HTMLElement {
     const isTargetFeishin = configuredList.some((id) =>
       isFeishinPlayer(this._hass?.states?.[id])
     );
+    const hasMaPlayer = configuredList.some((id) =>
+      isMusicAssistantPlayer(this._hass?.states?.[id])
+    );
+    const maPanel = this.shadowRoot.querySelector(".ma-panel");
+    if (maPanel) maPanel.style.display = hasMaPlayer ? "block" : "none";
+    if (this._maForm) {
+      if (this._hass) this._maForm.hass = this._hass;
+      this._maForm.data = {
+        ma_url: this._config?.ma_url || "",
+        ma_token: this._config?.ma_token || "",
+      };
+    }
     this._addFeatureForm.schema = [
       {
         name: "add_feature",
