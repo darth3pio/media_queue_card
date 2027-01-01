@@ -1321,6 +1321,7 @@ class SonosQueueProvider {
     this.playerId = sonosEntityId;
     this.supportsQueue = Boolean(hass?.services?.sonos?.get_queue);
     this.canEdit = Boolean(hass?.services?.sonos?.remove_from_queue);
+    this.canReorder = false;
   }
 
   async fetchQueue() {
@@ -1585,12 +1586,19 @@ class MediaQueueCard extends HTMLElement {
   }
 
   async _refreshQueue(stateObj) {
-    this._activeFallbackProvider = null;
     const isMa = isMusicAssistantPlayer(stateObj);
     const isSonos = !isMa && isSonosPlayer(this._hass, stateObj.entity_id);
 
-    const provider = this._getProvider(stateObj);
-    if (!provider.supportsQueue && !isSonos) {
+    const baseProvider = isFeishinPlayer(stateObj)
+      ? new FeishinQueueProvider(this._hass, stateObj.entity_id)
+      : isMa
+      ? new MusicAssistantQueueProvider(this._hass, stateObj.entity_id, this._config)
+      : isSonos
+      ? new SonosQueueProvider(this._hass, stateObj.entity_id)
+      : new GenericPlayerProvider();
+
+    if (!baseProvider.supportsQueue && !isSonos) {
+      this._activeFallbackProvider = null;
       this._oppositeEntityId = null;
       this._serverItems = [];
       this._queueTotal = 0;
@@ -1611,12 +1619,13 @@ class MediaQueueCard extends HTMLElement {
     const sig = `${stateObj.entity_id}|${stateObj.state}|${stateObj.attributes?.media_title}|${stateObj.attributes?.active_queue}|${stateObj.attributes?.queue_position}|${stateObj.attributes?.queue_index}|${stateObj.attributes?.queue_length}|${siblingId || ""}|${siblingPos}|${siblingQueue}`;
     if (sig === this._lastQueueFetchSig && this._serverItems) return;
     this._lastQueueFetchSig = sig;
+    this._activeFallbackProvider = null;
 
     let result = { items: [], total: 0 };
     const maHasNoQueue = isMa && stateObj.attributes?.active_queue === null;
 
-    if (provider.supportsQueue && !maHasNoQueue) {
-      result = await provider.fetchQueue();
+    if (baseProvider.supportsQueue && !maHasNoQueue) {
+      result = await baseProvider.fetchQueue();
     }
 
     const isActive = stateObj.state === "playing" || stateObj.state === "paused";
@@ -1634,7 +1643,7 @@ class MediaQueueCard extends HTMLElement {
       }
     }
 
-    const activeProvider = this._activeFallbackProvider || provider;
+    const activeProvider = this._activeFallbackProvider || baseProvider;
     const primaryTargetId = this._activeFallbackProvider?.playerId || stateObj.entity_id;
     this._oppositeEntityId =
       siblingId && siblingId !== primaryTargetId
@@ -1671,6 +1680,7 @@ class MediaQueueCard extends HTMLElement {
     this._serverItems = items;
     this._queueTotal = total;
     this._canEdit = Boolean(activeProvider.canEdit);
+    this._canReorder = activeProvider.canReorder !== false;
     if (!this._stagedItems) {
       this._renderList(true);
     }
@@ -2285,6 +2295,7 @@ class MediaQueueCard extends HTMLElement {
       this._altInfoLabelEl = this.shadowRoot.querySelector(".mq-alt-info-label");
       this._altInfoBtn.addEventListener("click", (e) => {
         e.stopPropagation();
+        e.preventDefault();
         if (this._oppositeEntityId) {
           this._openMoreInfo(this._oppositeEntityId);
         }
@@ -2318,6 +2329,7 @@ class MediaQueueCard extends HTMLElement {
         ) {
           return;
         }
+        e.stopPropagation();
         this._openMoreInfo();
       });
       this._cardEl.addEventListener(
@@ -2588,14 +2600,18 @@ class MediaQueueCard extends HTMLElement {
       }
 
       const rowEditable = canEdit && !item.locked;
+      const handleHtml =
+        rowEditable && this._canReorder !== false
+          ? `<div class="mq-handle" title="Drag to reorder">
+               <ha-icon icon="mdi:drag-horizontal-variant" style="--mdc-icon-size: 20px;"></ha-icon>
+             </div>`
+          : "";
       const editHtml = rowEditable
         ? `
           <button class="mq-remove" type="button" title="Remove from queue">
             <ha-icon icon="mdi:close" style="--mdc-icon-size: 16px;"></ha-icon>
           </button>
-          <div class="mq-handle" title="Drag to reorder">
-            <ha-icon icon="mdi:drag-horizontal-variant" style="--mdc-icon-size: 20px;"></ha-icon>
-          </div>
+          ${handleHtml}
         `
         : "";
 
