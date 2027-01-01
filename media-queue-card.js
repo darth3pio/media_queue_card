@@ -1066,7 +1066,111 @@ class MusicAssistantQueueProvider {
     if (!configEntryId) return false;
 
     let changed = false;
-    for (let i = 0; i  0 && mqServices.remove_queue_item) {
+    for (const [i, mapped] of mappedItems.entries()) {
+      const raw = rawItems[i];
+      if (!mapped || mapped.art || !raw) continue;
+
+      const media = raw.media_item || raw;
+      const cacheKey = media.album?.uri || media.uri || `${mapped.artist}|${mapped.title}`;
+
+      if (maArtCache.has(cacheKey)) {
+        const cached = maArtCache.get(cacheKey);
+        if (cached) {
+          mapped.art = cached;
+          changed = true;
+        }
+        continue;
+      }
+
+      const primaryArtist =
+        mapped.artist && mapped.artist !== "Unknown Artist"
+          ? mapped.artist.split(/\s*[;/,&]\s*/)[0].trim()
+          : undefined;
+
+      try {
+        let res = await this.hass.callService(
+          "music_assistant",
+          "search",
+          {
+            config_entry_id: configEntryId,
+            name: mapped.title,
+            ...(primaryArtist ? { artist: primaryArtist } : {}),
+            media_type: ["track"],
+            library_only: true,
+            limit: 1,
+          },
+          undefined,
+          false,
+          true
+        );
+        let tracks = res?.response?.tracks || res?.tracks || [];
+        if (!tracks.length && primaryArtist) {
+          res = await this.hass.callService(
+            "music_assistant",
+            "search",
+            {
+              config_entry_id: configEntryId,
+              name: mapped.title,
+              media_type: ["track"],
+              library_only: true,
+              limit: 1,
+            },
+            undefined,
+            false,
+            true
+          );
+          tracks = res?.response?.tracks || res?.tracks || [];
+        }
+        const img = this._extractImage(tracks[0], tracks[0]);
+        maArtCache.set(cacheKey, img || "");
+        if (img) {
+          mapped.art = img;
+          changed = true;
+        }
+      } catch {
+        maArtCache.set(cacheKey, "");
+      }
+    }
+    return changed;
+  }
+
+  _formatMassQueueError(err, fallback) {
+    const msg = err?.message || "";
+    if (msg.includes("runtime_data")) {
+      return "Enable Music Assistant Queue Actions to edit queue.";
+    }
+    return msg || fallback;
+  }
+
+  async playItem(item) {
+    if (this.hasMassQueue && this.hass.services.mass_queue.play_queue_item) {
+      try {
+        await this.hass.callService(
+          "mass_queue",
+          "play_queue_item",
+          { entity: this.playerId, queue_item_id: item.uid },
+          undefined,
+          false
+        );
+      } catch (err) {
+        throw new Error(this._formatMassQueueError(err, "Unable to play selected track."));
+      }
+    }
+  }
+
+  async clearQueue() {
+    await this.hass.callService("media_player", "clear_playlist", {
+      entity_id: this.playerId,
+    });
+  }
+
+  async applyEdits(serverItems, targetOrder, removedUids) {
+    if (!this.hasMassQueue) return null;
+    const mqServices = this.hass.services.mass_queue;
+    let working = [...serverItems];
+    let lastError = null;
+
+    if (removedUids?.size > 0 && mqServices.remove_queue_item) {
       for (const uid of removedUids) {
         try {
           await this.hass.callService(
@@ -1086,8 +1190,8 @@ class MusicAssistantQueueProvider {
       }
     }
 
-    for (let i = 0; i < targetOrder.length; i++) {
-      const wantedUid = targetOrder[i].uid;
+    for (const [i, wantedItem] of targetOrder.entries()) {
+      const wantedUid = wantedItem.uid;
       let currentIdx = working.findIndex((x) => x.uid === wantedUid);
       if (currentIdx === -1 || currentIdx === i) continue;
       try {
@@ -1125,6 +1229,7 @@ class MusicAssistantQueueProvider {
     return lastError;
   }
 }
+
 
 class GenericPlayerProvider {
   constructor() {
