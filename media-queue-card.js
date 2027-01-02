@@ -2463,15 +2463,16 @@ class MediaQueueCard extends HTMLElement {
       this._sectionEl = this.shadowRoot.querySelector(".mq-section");
       this._subEl = this.shadowRoot.querySelector(".mq-header-title");
       this._clearBtn = this.shadowRoot.querySelector(".mq-clear-btn");
-      this._jumpBtn = this.shadowRoot.querySelector(".mq-jump-btn");
-      
+      this._jumpBtn = this.shadowRoot.querySelector(".mq-jump-btn");  
+      this._errorEl = this.shadowRoot.querySelector(".mq-error");
+      this._listEl = this.shadowRoot.querySelector(".mq-list");
+
       this._listEl.addEventListener(
         "scroll",
         () => this._updateJumpBtn(),
         { passive: true }
       );
-      this._errorEl = this.shadowRoot.querySelector(".mq-error");
-      this._listEl = this.shadowRoot.querySelector(".mq-list");
+
       this._footerEl = this.shadowRoot.querySelector(".mq-footer");
       this._saveBtn = this.shadowRoot.querySelector(".mq-save");
 
