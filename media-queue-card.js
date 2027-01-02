@@ -847,7 +847,8 @@ class MediaQueueSearchFeature extends BaseMediaFeature {
       {
         config_entry_id: entryId,
         name: query,
-        limit: 12,
+        library_only: this._libraryOnly !== false,
+        limit: 8,
       },
       undefined,
       false,
@@ -1202,6 +1203,62 @@ class MediaQueueSearchFeature extends BaseMediaFeature {
           .bar-btn.submit:hover {
             background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--primary-color))) 24%, transparent);
           }
+          .lib-toggle-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            height: 26px;
+            padding: 0 8px;
+            border: none;
+            border-radius: 9999px;
+            background: transparent;
+            color: var(--secondary-text-color);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: background 0.15s ease, color 0.15s ease;
+          }
+          .lib-toggle-btn:hover {
+            color: var(--primary-text-color);
+            background: rgba(150, 150, 150, 0.14);
+          }
+          .lib-toggle-btn.active {
+            color: var(--mq-accent, var(--feature-color, var(--primary-color)));
+            background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--primary-color))) 16%, transparent);
+          }
+          .results-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 2px 2px;
+          }
+          .results-count {
+            font-size: 11px;
+            font-weight: 500;
+            color: var(--secondary-text-color);
+          }
+          .dismiss-results-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            height: 24px;
+            padding: 0 8px;
+            border: none;
+            border-radius: 9999px;
+            background: transparent;
+            color: var(--secondary-text-color);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease;
+          }
+          .dismiss-results-btn:hover {
+            color: var(--primary-text-color);
+            background: rgba(150, 150, 150, 0.16);
+          }
           .results-panel {
             display: none;
             flex-direction: column;
@@ -1337,11 +1394,22 @@ class MediaQueueSearchFeature extends BaseMediaFeature {
             <button type="button" class="bar-btn clear-search-btn" style="display: none;" title="Clear search">
               <ha-icon icon="mdi:close" style="--mdc-icon-size: 16px;"></ha-icon>
             </button>
+            <button type="button" class="lib-toggle-btn active" title="Search owned library only">
+              <ha-icon icon="mdi:bookshelf" style="--mdc-icon-size: 14px;"></ha-icon>
+              Library
+            </button>
             <button type="button" class="bar-btn submit search-submit-btn" title="Search">
               <ha-icon icon="mdi:arrow-right" style="--mdc-icon-size: 18px;"></ha-icon>
             </button>
           </div>
           <div class="results-panel">
+            <div class="results-header">
+              <span class="results-count">Results</span>
+              <button type="button" class="dismiss-results-btn" title="Dismiss results">
+                <ha-icon icon="mdi:close" style="--mdc-icon-size: 14px;"></ha-icon>
+                Dismiss
+              </button>
+            </div>
             <div class="results-status" style="display: none;"></div>
             <div class="results-list"></div>
           </div>
@@ -1379,16 +1447,60 @@ class MediaQueueSearchFeature extends BaseMediaFeature {
         e.stopPropagation();
         this._runSearch();
       });
+
+      try {
+        const saved = localStorage.getItem("mq-search-library-only");
+        this._libraryOnly = saved === null ? true : saved === "true";
+      } catch {
+        this._libraryOnly = true;
+      }
+
+      const libBtn = this.shadowRoot.querySelector(".lib-toggle-btn");
+      libBtn.classList.toggle("active", this._libraryOnly);
+      libBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._libraryOnly = !this._libraryOnly;
+        libBtn.classList.toggle("active", this._libraryOnly);
+        try {
+          localStorage.setItem("mq-search-library-only", String(this._libraryOnly));
+        } catch {
+          // Ignore storage errors
+        }
+        if (input.value.trim()) {
+          this._runSearch();
+        }
+      });
+
+      this.shadowRoot
+        .querySelector(".dismiss-results-btn")
+        .addEventListener("click", (e) => {
+          e.stopPropagation();
+          this._results = [];
+          this._errorMsg = "";
+          this._renderResults();
+        });
     }
 
     const input = this.shadowRoot.querySelector(".mq-search-input");
+    const countEl = this.shadowRoot.querySelector(".results-count");
+    if (countEl) {
+      countEl.textContent = Array.isArray(this._results) && this._results.length
+        ? `${this._results.length} result${this._results.length === 1 ? "" : "s"}`
+        : "Search";
+    }
     const friendly = stateObj.attributes?.friendly_name || "media";
     input.placeholder = isMusicAssistantPlayer(stateObj)
       ? "Search Music Assistant..."
       : isFeishinPlayer(stateObj)
       ? "Search Feishin..."
       : `Search ${friendly}...`;
-
+    
+    const libBtn = this.shadowRoot.querySelector(".lib-toggle-btn");
+    if (libBtn) {
+      libBtn.style.display = isMusicAssistantPlayer(stateObj) ? "inline-flex" : "none";
+      libBtn.classList.toggle("active", this._libraryOnly !== false);
+    }
+    
     if (this._lastEntityId !== stateObj.entity_id) {
       this._lastEntityId = stateObj.entity_id;
       this._results = [];
@@ -4199,6 +4311,22 @@ class MediaQueueCardEditor extends HTMLElement {
           this.shadowRoot.querySelector(".native-features-slot").appendChild(nativeEl);
           this.shadowRoot.querySelector(".fallback-features-slot").style.display = "none";
           this._nativeFeaturesEl = nativeEl;
+
+          const addSearchBtn = document.createElement("ha-button");
+          addSearchBtn.textContent = "Add Media Search & Queue";
+          addSearchBtn.style.marginTop = "8px";
+          addSearchBtn.addEventListener("click", () => {
+            const current = Array.isArray(this._config?.features) ? this._config.features : [];
+            if (!current.some((f) => f.type === "custom:media-queue-search-feature")) {
+              this._emitConfig({
+                ...this._config,
+                features: [...current, { type: "custom:media-queue-search-feature" }],
+              });
+            }
+          });
+          this.shadowRoot.querySelector(".native-features-slot").appendChild(addSearchBtn);
+          this._addSearchBtn = addSearchBtn
+
           this._render();
         }
       });
@@ -4525,6 +4653,13 @@ class MediaQueueCardEditor extends HTMLElement {
       this._nativeFeaturesEl.features = Array.isArray(this._config?.features)
         ? this._config.features
         : [];
+
+      if (this._addSearchBtn) {
+        const hasSearch = (this._config?.features || []).some(
+          (f) => f.type === "custom:media-queue-search-feature"
+        );
+        this._addSearchBtn.style.display = hasSearch ? "none" : "inline-block";
+      }
     }
 
     const menuEl = this.shadowRoot.querySelector(".color-menu");
@@ -4619,13 +4754,6 @@ window.customCardFeatures.push(
     name: "Feishin Playlist Selector",
     supported: isFeishinPlayer,
     isSupported: (hass, context) => isFeishinPlayer(hass?.states?.[context?.entity_id]),
-    configurable: false,
-  },
-  {
-    type: "media-queue-search-feature",
-    name: "Media Search & Queue",
-    supported: (stateObj) => stateObj?.entity_id?.startsWith("media_player."),
-    isSupported: (hass, context) => context?.entity_id?.startsWith("media_player."),
     configurable: false,
   },
   {
