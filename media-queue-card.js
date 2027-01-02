@@ -787,6 +787,617 @@ class FeishinSearchFeature extends BaseMediaFeature {
   }
 }
 
+class MediaQueueSearchFeature extends BaseMediaFeature {
+  static getStubConfig() {
+    return { type: "custom:media-queue-search-feature" };
+  }
+
+  set cardConfig(cfg) {
+    this._cardConfig = cfg;
+  }
+
+  _getIconForType(type) {
+    const t = String(type || "").toLowerCase();
+    if (t.includes("album")) return "mdi:album";
+    if (t.includes("artist")) return "mdi:account-music";
+    if (t.includes("playlist")) return "mdi:playlist-music";
+    if (t.includes("radio") || t.includes("station")) return "mdi:radio";
+    if (t.includes("podcast") || t.includes("audiobook")) return "mdi:podcast";
+    if (t.includes("movie") || t.includes("tv") || t.includes("episode")) return "mdi:movie-open";
+    return "mdi:music-note";
+  }
+
+  _formatTypeBadge(type) {
+    const t = String(type || "").toLowerCase();
+    if (!t) return "";
+    if (t.includes("album")) return "Album";
+    if (t.includes("artist")) return "Artist";
+    if (t.includes("playlist")) return "Playlist";
+    if (t.includes("radio")) return "Radio";
+    if (t.includes("podcast")) return "Podcast";
+    if (t.includes("track") || t.includes("music")) return "Track";
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+
+  async _getMaEntryId(playerId) {
+    const direct = this._hass?.entities?.[playerId]?.config_entry_id;
+    if (direct) return direct;
+    try {
+      const entries = await this._hass.callWS({
+        type: "config_entries/get",
+        domain: "music_assistant",
+      });
+      return entries?.[0]?.entry_id || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async _searchMusicAssistant(stateObj, query) {
+    const playerId = stateObj.entity_id;
+    const entryId = await this._getMaEntryId(playerId);
+    if (!entryId) return [];
+
+    const maUrl = (this._cardConfig?.ma_url || "").trim().replace(/\/+$/, "");
+    const maToken = (this._cardConfig?.ma_token || "").trim();
+
+    const res = await this._hass.callService(
+      "music_assistant",
+      "search",
+      {
+        config_entry_id: entryId,
+        name: query,
+        limit: 12,
+      },
+      undefined,
+      false,
+      true
+    );
+    const data = res?.response || res || {};
+    const buckets = [
+      { key: "tracks", type: "track" },
+      { key: "albums", type: "album" },
+      { key: "playlists", type: "playlist" },
+      { key: "artists", type: "artist" },
+      { key: "radio", type: "radio" },
+    ];
+
+    const out = [];
+    for (const { key, type } of buckets) {
+      const list = Array.isArray(data[key]) ? data[key] : [];
+      for (const item of list.slice(0, 5)) {
+        const rawImg =
+          item?.image ||
+          item?.album?.image ||
+          item?.metadata?.images?.[0] ||
+          null;
+        const art = rewriteMaImageUrl(rawImg, maUrl, maToken);
+        const artistStr = Array.isArray(item.artists)
+          ? item.artists.map((a) => a.name || a).join(", ")
+          : item.artist || "";
+        out.push({
+          backend: "music_assistant",
+          id: item.uri || item.item_id,
+          mediaType: item.media_type || type,
+          title: item.name || "Unknown",
+          subtitle: artistStr || this._formatTypeBadge(type),
+          badge: this._formatTypeBadge(item.media_type || type),
+          art,
+        });
+      }
+    }
+    return out.slice(0, 15);
+  }
+
+  async _searchFeishin(stateObj, query) {
+    const playerId = stateObj.entity_id;
+    const textEntity = findSiblingEntity(this._hass, playerId, "text", "_search");
+    if (!textEntity) return [];
+
+    const prevJson = JSON.stringify(stateObj.attributes?.search_results || []);
+    await this._hass.callService("text", "set_value", {
+      entity_id: textEntity,
+      value: query,
+    });
+
+    let latestResults = [];
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await new Promise((r) => setTimeout(r, 200));
+      const curState = this._hass?.states?.[playerId];
+      const curResults = curState?.attributes?.search_results || [];
+      if (JSON.stringify(curResults) !== prevJson || attempt >= 5) {
+        latestResults = curResults;
+        if (curResults.length > 0) break;
+      }
+    }
+
+    return latestResults.map((r) => {
+      const key = String(r.key || "");
+      const sep = key.indexOf(":");
+      const mediaType = sep !== -1 ? key.slice(0, sep) : "track";
+      const mediaId = sep !== -1 ? key.slice(sep + 1) : key;
+      const rawLabel = String(r.label || "Unknown");
+      const parts = rawLabel.split(" — ");
+      return {
+        backend: "feishin",
+        id: mediaId,
+        mediaType,
+        title: parts[0] || rawLabel,
+        subtitle: parts.slice(1).join(" — ") || this._formatTypeBadge(mediaType),
+        badge: this._formatTypeBadge(mediaType),
+        art: r.image_url || r.imageUrl || r.art || null,
+      };
+    });
+  }
+
+  async _searchGeneric(stateObj, query) {
+    const playerId = stateObj.entity_id;
+    try {
+      const res = await this._hass.callWS({
+        type: "media_player/search_media",
+        entity_id: playerId,
+        search_query: query,
+      });
+      const resultList = Array.isArray(res?.result) ? res.result : [];
+      return resultList.slice(0, 15).map((item) => {
+        let art = item.thumbnail || null;
+        if (art && art.startsWith("/") && this._hass?.hassUrl) {
+          art = this._hass.hassUrl(art);
+        }
+        return {
+          backend: "generic",
+          id: item.media_content_id,
+          mediaType: item.media_content_type || "music",
+          title: item.title || "Unknown",
+          subtitle: this._formatTypeBadge(item.media_content_type || item.media_class),
+          badge: this._formatTypeBadge(item.media_content_type || item.media_class),
+          art,
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  async _runSearch() {
+    if (!this._hass) return;
+    const stateObj = this._getStateObj();
+    if (!stateObj) return;
+    const input = this.shadowRoot?.querySelector(".mq-search-input");
+    const query = (input?.value || "").trim();
+    if (!query) return;
+
+    this._loading = true;
+    this._errorMsg = "";
+    this._renderResults();
+
+    try {
+      if (isMusicAssistantPlayer(stateObj)) {
+        this._results = await this._searchMusicAssistant(stateObj, query);
+      } else if (isFeishinPlayer(stateObj)) {
+        this._results = await this._searchFeishin(stateObj, query);
+      } else {
+        this._results = await this._searchGeneric(stateObj, query);
+      }
+      if (!this._results.length) {
+        this._errorMsg = `No results found for "${query}".`;
+      }
+    } catch (err) {
+      this._results = [];
+      this._errorMsg = err?.message || "Search failed.";
+    } finally {
+      this._loading = false;
+      this._renderResults();
+    }
+  }
+
+  async _triggerItem(item, mode) {
+    const stateObj = this._getStateObj();
+    if (!stateObj || !item) return;
+    const playerId = stateObj.entity_id;
+
+    try {
+      if (item.backend === "music_assistant") {
+        await this._hass.callService("music_assistant", "play_media", {
+          entity_id: playerId,
+          media_id: item.id,
+          media_type: item.mediaType,
+          enqueue: mode === "now" ? "replace" : "add",
+        });
+      } else if (item.backend === "feishin") {
+        await this._hass.callService("feishin", "play_media", {
+          entity_id: playerId,
+          media_type: item.mediaType,
+          media_id: item.id,
+          play_type: mode === "now" ? "now" : "last",
+        });
+      } else {
+        await this._hass.callService("media_player", "play_media", {
+          entity_id: playerId,
+          media_content_id: item.id,
+          media_content_type: item.mediaType,
+          ...(mode === "queue" ? { enqueue: "add" } : {}),
+        });
+      }
+    } catch (err) {
+      this._errorMsg = err?.message || "Unable to start playback.";
+      this._renderResults();
+    }
+  }
+
+  _renderResults() {
+    if (!this.shadowRoot) return;
+    const panel = this.shadowRoot.querySelector(".results-panel");
+    const statusEl = this.shadowRoot.querySelector(".results-status");
+    const listEl = this.shadowRoot.querySelector(".results-list");
+    const clearBtn = this.shadowRoot.querySelector(".clear-search-btn");
+    const input = this.shadowRoot.querySelector(".mq-search-input");
+
+    if (clearBtn) {
+      clearBtn.style.display = input?.value ? "flex" : "none";
+    }
+
+    if (this._loading) {
+      panel.style.display = "flex";
+      statusEl.style.display = "block";
+      statusEl.textContent = "Searching...";
+      listEl.innerHTML = "";
+      return;
+    }
+
+    if (this._errorMsg) {
+      panel.style.display = "flex";
+      statusEl.style.display = "block";
+      statusEl.textContent = this._errorMsg;
+      listEl.innerHTML = "";
+      return;
+    }
+
+    const items = Array.isArray(this._results) ? this._results : [];
+    if (!items.length) {
+      panel.style.display = "none";
+      statusEl.style.display = "none";
+      listEl.innerHTML = "";
+      return;
+    }
+
+    panel.style.display = "flex";
+    statusEl.style.display = "none";
+    listEl.innerHTML = "";
+
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "res-row";
+
+      const fallbackIcon = this._getIconForType(item.mediaType);
+      const artHtml = item.art
+        ? `<div class="res-art-wrap">
+             <img class="res-art" src="${item.art}" loading="lazy" decoding="async" alt="" />
+             <ha-icon class="res-art-fallback" icon="${fallbackIcon}" style="display: none;"></ha-icon>
+           </div>`
+        : `<div class="res-art-wrap">
+             <ha-icon class="res-art-fallback" icon="${fallbackIcon}"></ha-icon>
+           </div>`;
+
+      const badgeHtml = item.badge
+        ? `<span class="res-badge">${item.badge}</span>`
+        : "";
+
+      row.innerHTML = `
+        ${artHtml}
+        <div class="res-meta">
+          <div class="res-title">${item.title}</div>
+          <div class="res-sub-row">
+            ${badgeHtml}
+            <span class="res-sub">${item.subtitle || ""}</span>
+          </div>
+        </div>
+        <div class="res-actions">
+          <button type="button" class="res-act-btn play-now" title="Play now">
+            <ha-icon icon="mdi:play" style="--mdc-icon-size: 18px;"></ha-icon>
+          </button>
+          <button type="button" class="res-act-btn add-queue" title="Add to queue">
+            <ha-icon icon="mdi:playlist-plus" style="--mdc-icon-size: 18px;"></ha-icon>
+          </button>
+        </div>
+      `;
+
+      const imgEl = row.querySelector(".res-art");
+      if (imgEl) {
+        imgEl.addEventListener("error", () => {
+          imgEl.style.display = "none";
+          const fb = row.querySelector(".res-art-fallback");
+          if (fb) fb.style.display = "flex";
+        });
+      }
+
+      row.querySelector(".res-meta").addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._triggerItem(item, "now");
+      });
+      row.querySelector(".play-now").addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._triggerItem(item, "now");
+      });
+      row.querySelector(".add-queue").addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._triggerItem(item, "queue");
+      });
+
+      listEl.appendChild(row);
+    });
+  }
+
+  _render() {
+    if (!this._hass) return;
+    const stateObj = this._getStateObj();
+    if (!stateObj) return;
+
+    if (!this.shadowRoot) {
+      this._results = [];
+      this._loading = false;
+      this._errorMsg = "";
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `
+        <style>
+          ${BASE_FEATURE_STYLES}
+          .wrap {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            width: 100%;
+          }
+          .search-bar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            height: var(--feature-height, 42px);
+            padding: 0 6px 0 12px;
+            border-radius: var(--feature-border-radius, 12px);
+            background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
+            box-sizing: border-box;
+          }
+          .search-lead-icon {
+            color: var(--secondary-text-color);
+            --mdc-icon-size: 18px;
+            flex-shrink: 0;
+          }
+          .mq-search-input {
+            flex: 1 1 0;
+            min-width: 0;
+            height: 100%;
+            border: none;
+            background: transparent;
+            color: var(--primary-text-color);
+            font-family: inherit;
+            font-size: 13px;
+            outline: none;
+          }
+          .mq-search-input::placeholder {
+            color: var(--secondary-text-color);
+          }
+          .bar-btn {
+            width: 30px;
+            height: 30px;
+            border: none;
+            border-radius: 50%;
+            background: transparent;
+            color: var(--secondary-text-color);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            flex-shrink: 0;
+            transition: background 0.15s ease, color 0.15s ease;
+          }
+          .bar-btn:hover {
+            color: var(--primary-text-color);
+            background: rgba(150, 150, 150, 0.16);
+          }
+          .bar-btn.submit {
+            color: var(--mq-accent, var(--feature-color, var(--primary-color)));
+            background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--primary-color))) 14%, transparent);
+          }
+          .bar-btn.submit:hover {
+            background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--primary-color))) 24%, transparent);
+          }
+          .results-panel {
+            display: none;
+            flex-direction: column;
+            gap: 6px;
+            padding: 8px;
+            border-radius: 12px;
+            background: color-mix(in srgb, var(--primary-text-color) 5%, transparent);
+            border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
+          }
+          .results-status {
+            font-size: 12px;
+            color: var(--secondary-text-color);
+            text-align: center;
+            padding: 8px 4px;
+          }
+          .results-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            max-height: 240px;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding-right: 2px;
+          }
+          .results-list::-webkit-scrollbar { width: 5px; }
+          .results-list::-webkit-scrollbar-track { background: transparent; }
+          .results-list::-webkit-scrollbar-thumb {
+            background: var(--divider-color, rgba(150, 150, 150, 0.3));
+            border-radius: 9999px;
+          }
+          .res-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 6px;
+            border-radius: 10px;
+            background: var(--secondary-background-color);
+            transition: background 0.15s ease;
+          }
+          .res-row:hover {
+            background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--primary-color))) 12%, var(--secondary-background-color));
+          }
+          .res-art-wrap {
+            width: 40px;
+            height: 40px;
+            border-radius: 8px;
+            overflow: hidden;
+            flex-shrink: 0;
+            background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--primary-color))) 14%, transparent);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+          }
+          .res-art {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+          }
+          .res-art-fallback {
+            color: var(--mq-accent, var(--feature-color, var(--primary-color)));
+            --mdc-icon-size: 20px;
+          }
+          .res-meta {
+            flex: 1 1 0;
+            min-width: 0;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+          }
+          .res-title {
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--primary-text-color);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .res-sub-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+          }
+          .res-badge {
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            padding: 1px 5px;
+            border-radius: 4px;
+            background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--primary-color))) 16%, transparent);
+            color: var(--mq-accent, var(--feature-color, var(--primary-color)));
+            flex-shrink: 0;
+          }
+          .res-sub {
+            font-size: 11px;
+            color: var(--secondary-text-color);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .res-actions {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+          }
+          .res-act-btn {
+            width: 30px;
+            height: 30px;
+            border: none;
+            border-radius: 50%;
+            background: transparent;
+            color: var(--secondary-text-color);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            transition: background 0.15s ease, color 0.15s ease;
+          }
+          .res-act-btn:hover {
+            color: var(--mq-accent, var(--feature-color, var(--primary-color)));
+            background: color-mix(in srgb, var(--mq-accent, var(--feature-color, var(--primary-color))) 16%, transparent);
+          }
+        </style>
+        <div class="wrap">
+          <div class="search-bar">
+            <ha-icon class="search-lead-icon" icon="mdi:magnify"></ha-icon>
+            <input class="mq-search-input" type="text" placeholder="Search media..." aria-label="Search media" />
+            <button type="button" class="bar-btn clear-search-btn" style="display: none;" title="Clear search">
+              <ha-icon icon="mdi:close" style="--mdc-icon-size: 16px;"></ha-icon>
+            </button>
+            <button type="button" class="bar-btn submit search-submit-btn" title="Search">
+              <ha-icon icon="mdi:arrow-right" style="--mdc-icon-size: 18px;"></ha-icon>
+            </button>
+          </div>
+          <div class="results-panel">
+            <div class="results-status" style="display: none;"></div>
+            <div class="results-list"></div>
+          </div>
+        </div>
+      `;
+
+      const input = this.shadowRoot.querySelector(".mq-search-input");
+      const clearBtn = this.shadowRoot.querySelector(".clear-search-btn");
+      const submitBtn = this.shadowRoot.querySelector(".search-submit-btn");
+
+      input.addEventListener("click", (e) => e.stopPropagation());
+      input.addEventListener("input", (e) => {
+        e.stopPropagation();
+        clearBtn.style.display = input.value ? "flex" : "none";
+      });
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          this._runSearch();
+        } else if (e.key === "Escape") {
+          input.value = "";
+          this._results = [];
+          this._errorMsg = "";
+          this._renderResults();
+        }
+      });
+      clearBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        input.value = "";
+        this._results = [];
+        this._errorMsg = "";
+        this._renderResults();
+      });
+      submitBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._runSearch();
+      });
+    }
+
+    const input = this.shadowRoot.querySelector(".mq-search-input");
+    const friendly = stateObj.attributes?.friendly_name || "media";
+    input.placeholder = isMusicAssistantPlayer(stateObj)
+      ? "Search Music Assistant..."
+      : isFeishinPlayer(stateObj)
+      ? "Search Feishin..."
+      : `Search ${friendly}...`;
+
+    if (this._lastEntityId !== stateObj.entity_id) {
+      this._lastEntityId = stateObj.entity_id;
+      this._results = [];
+      this._errorMsg = "";
+      this._renderResults();
+    }
+  }
+}
+
 class FeishinQueueProvider {
   constructor(hass, playerId) {
     this.hass = hass;
@@ -2664,6 +3275,7 @@ class MediaQueueCard extends HTMLElement {
 
     const context = { entity_id: activeEntityId };
     (this._featureEls || []).forEach((el) => {
+      el.cardConfig = this._config;
       el.context = context;
       el.stateObj = stateObj;
       el.hass = this._hass;
@@ -2727,7 +3339,7 @@ class MediaQueueCard extends HTMLElement {
   _syncSeekAccent(color) {
     (this._featureEls || []).forEach((el) => {
       const tag = el.tagName?.toLowerCase();
-      if (tag === "media-queue-seek-feature" || tag === "feishin-rating-favorite-feature") {
+      if (tag === "media-queue-seek-feature" || tag === "media-queue-search-feature" || tag === "feishin-rating-favorite-feature") {
         el.style.setProperty("--mq-accent", color);
       }
     });
@@ -2861,6 +3473,7 @@ const AVAILABLE_FEATURES = [
   { value: "media-player-playback", label: "Playback Controls (Prev / Play / Next)" },
   { value: "media-player-volume-slider", label: "Volume Slider" },
   { value: "media-player-volume-buttons", label: "Volume Buttons" },
+  { value: "custom:media-queue-search-feature", label: "Media Search & Queue" },
   { value: "custom:media-queue-seek-feature", label: "Universal Seek Bar" },
   { value: "custom:feishin-rating-favorite-feature", label: "Feishin Rating & Favourite" },
   { value: "custom:feishin-playlist-feature", label: "Feishin Playlist Selector" },
@@ -3971,6 +4584,9 @@ if (!customElements.get("media-queue-card")) {
 if (!customElements.get("media-queue-card-editor")) {
   customElements.define("media-queue-card-editor", MediaQueueCardEditor);
 }
+if (!customElements.get("media-queue-search-feature")) {
+  customElements.define("media-queue-search-feature", MediaQueueSearchFeature);
+}
 
 if (!customElements.get("feishin-rating-favorite-feature")) {
   customElements.define("feishin-rating-favorite-feature", FeishinRatingFavoriteFeature);
@@ -4003,6 +4619,13 @@ window.customCardFeatures.push(
     name: "Feishin Playlist Selector",
     supported: isFeishinPlayer,
     isSupported: (hass, context) => isFeishinPlayer(hass?.states?.[context?.entity_id]),
+    configurable: false,
+  },
+  {
+    type: "media-queue-search-feature",
+    name: "Media Search & Queue",
+    supported: (stateObj) => stateObj?.entity_id?.startsWith("media_player."),
+    isSupported: (hass, context) => context?.entity_id?.startsWith("media_player."),
     configurable: false,
   },
   {
