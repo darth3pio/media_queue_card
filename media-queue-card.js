@@ -925,47 +925,72 @@ const searchMediaForPlayer = async (hass, stateObj, query, { libraryOnly = true,
   }
 
   if (isFeishinPlayer(stateObj)) {
-    const textEntity = findSiblingEntity(hass, playerId, "text", "_search");
-    if (!textEntity) return [];
-
-    const runFeishinTerm = async (term) => {
-      const prevJson = JSON.stringify(hass.states?.[playerId]?.attributes?.search_results || []);
-      await hass.callService("text", "set_value", { entity_id: textEntity, value: term });
-      let latest = [];
-      for (let attempt = 0; attempt < 12; attempt++) {
-        await new Promise((r) => setTimeout(r, 200));
-        const cur = hass?.states?.[playerId]?.attributes?.search_results || [];
-        if (JSON.stringify(cur) !== prevJson || attempt >= 5) {
-          latest = cur;
-          if (cur.length > 0) break;
-        }
-      }
-      return latest.map((r) => {
-        const key = String(r.key || "");
-        const sep = key.indexOf(":");
-        const mediaType = sep !== -1 ? key.slice(0, sep) : "track";
-        const mediaId = sep !== -1 ? key.slice(sep + 1) : key;
-        const rawLabel = String(r.label || "Unknown").replace(/^\[(Album|Track|Playlist|Artist|Radio)\]\s*/i, "");
-        const parts = rawLabel.split(" — ");
-        const badge = formatMediaTypeBadge(mediaType);
-        const sub = parts.slice(1).join(" — ");
+    try {
+      const wsRes = await hass.callWS({
+        type: "media_player/search_media",
+        entity_id: playerId,
+        search_query: query,
+      });
+      const resultList = Array.isArray(wsRes?.result) ? wsRes.result : [];
+      const mapped = resultList.map((item) => {
+        const badge = formatMediaTypeBadge(item.media_content_type || item.media_class);
+        const rawTitle = String(item.title || "Unknown");
+        const parts = rawTitle.split(" - ");
+        const isTrackOrAlbum =
+          (item.media_content_type === "track" || item.media_content_type === "album") &&
+          parts.length >= 2;
+        const cleanTitle = isTrackOrAlbum
+          ? parts.slice(1).join(" - ").replace(/\s*\([^)]+\)\s*$/, "")
+          : rawTitle;
+        const cleanSub = isTrackOrAlbum ? parts[0] : "";
         return {
           backend: "feishin",
-          id: mediaId,
-          mediaType,
-          title: parts[0] || rawLabel,
-          subtitle: sub && sub.toLowerCase() !== badge.toLowerCase() ? sub : "",
+          id: item.media_content_id,
+          mediaType: item.media_content_type || "track",
+          title: cleanTitle || rawTitle,
+          subtitle: cleanSub && cleanSub.toLowerCase() !== badge.toLowerCase() ? cleanSub : "",
           badge,
-          art: r.image_url || r.imageUrl || r.art || null,
+          art: item.thumbnail || null,
         };
       });
-    };
-
-    let rawItems = await runFeishinTerm(query);
-    if (rawItems.length === 0 && tokens.length > 1) {
-      rawItems = await runFeishinTerm(tokens[tokens.length - 1]);
+      return rankFuzzyResults(mapped, query).slice(0, 18);
+    } catch {
+      // Fallback to text entity + strict change check (never return stale prevJson)
+      const textEntity = findSiblingEntity(hass, playerId, "text", "_search");
+      if (!textEntity) return [];
+      const prevJson = JSON.stringify(this._hass?.states?.[playerId]?.attributes?.search_results || []);
+      await hass.callService("text", "set_value", { entity_id: textEntity, value: query });
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise((r) => setTimeout(r, 150));
+        const cur = this._hass?.states?.[playerId]?.attributes?.search_results || [];
+        const curJson = JSON.stringify(cur);
+        if (curJson !== prevJson) {
+          return rankFuzzyResults(
+            cur.map((r) => {
+              const key = String(r.key || "");
+              const sep = key.indexOf(":");
+              const mediaType = sep !== -1 ? key.slice(0, sep) : "track";
+              const mediaId = sep !== -1 ? key.slice(sep + 1) : key;
+              const rawLabel = String(r.label || "Unknown").replace(/^\[(Album|Track|Playlist|Artist|Radio)\]\s*/i, "");
+              const parts = rawLabel.split(" — ");
+              const badge = formatMediaTypeBadge(mediaType);
+              const sub = parts.slice(1).join(" — ");
+              return {
+                backend: "feishin",
+                id: mediaId,
+                mediaType,
+                title: parts[0] || rawLabel,
+                subtitle: sub && sub.toLowerCase() !== badge.toLowerCase() ? sub : "",
+                badge,
+                art: r.image_url || r.imageUrl || r.art || null,
+              };
+            }),
+            query
+          ).slice(0, 18);
+        }
+      }
+      return [];
     }
-    return rankFuzzyResults(rawItems, query).slice(0, 18);
   }
 
   try {
