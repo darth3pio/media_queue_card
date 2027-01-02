@@ -958,11 +958,11 @@ const searchMediaForPlayer = async (hass, stateObj, query, { libraryOnly = true,
       // Fallback to text entity + strict change check (never return stale prevJson)
       const textEntity = findSiblingEntity(hass, playerId, "text", "_search");
       if (!textEntity) return [];
-      const prevJson = JSON.stringify(this._hass?.states?.[playerId]?.attributes?.search_results || []);
+      const prevJson = JSON.stringify(hass?.states?.[playerId]?.attributes?.search_results || []);
       await hass.callService("text", "set_value", { entity_id: textEntity, value: query });
       for (let attempt = 0; attempt < 20; attempt++) {
         await new Promise((r) => setTimeout(r, 150));
-        const cur = this._hass?.states?.[playerId]?.attributes?.search_results || [];
+        const cur = hass?.states?.[playerId]?.attributes?.search_results || [];
         const curJson = JSON.stringify(cur);
         if (curJson !== prevJson) {
           return rankFuzzyResults(
@@ -1209,8 +1209,10 @@ class MusicAssistantQueueProvider {
         ? item.name.split(" - ").slice(1).join(" - ")
         : item.name) ||
       "Unknown Track";
+    const isRadioItem = media.media_type === "radio";
     const resolvedArtist =
       artists ||
+      (isRadioItem ? item.stream_title || "Live Radio" : "") ||
       (item.name && item.name.includes(" - ")
         ? item.name.split(" - ")[0]
         : "Unknown Artist");
@@ -1279,6 +1281,7 @@ class MusicAssistantQueueProvider {
         return {
           items,
           total: totalCount || items.length,
+          meta,
           artPromise: this._resolveMissingArt(paged.queue_items, items),
         };
       }
@@ -1293,7 +1296,7 @@ class MusicAssistantQueueProvider {
           ? this._mapCoreMaItem(meta.next_item, false, currentIdx + 2, false)
           : null;
       const fallbackItems = [currentItem, nextItem].filter(Boolean);
-      return { items: fallbackItems, total: totalCount || fallbackItems.length };
+      return { items: fallbackItems, total: totalCount || fallbackItems.length, meta };
     } catch (err) {
       console.warn("MediaQueueCard: Music Assistant queue error:", err);
       return { items: [], total: 0 };
@@ -1983,7 +1986,8 @@ class MediaQueueCard extends HTMLElement {
       }
     }
 
-    const { items, total, artPromise } = result;
+    const { items, total, meta, artPromise } = result;
+    this._lastMaMeta = meta || null;
     this._serverItems = items;
     this._queueTotal = total;
     this._canEdit = Boolean(activeProvider.canEdit);
@@ -2161,8 +2165,14 @@ class MediaQueueCard extends HTMLElement {
     });
 
     const attrs = stateObj.attributes || {};
-    const isRadio = Boolean(attrs.radio_active);
     const contentType = attrs.media_content_type || "";
+    const maCurrentType = this._lastMaMeta?.current_item?.media_item?.media_type;
+    const isRadio = Boolean(
+      attrs.radio_active ||
+      contentType === "radio" ||
+      maCurrentType === "radio" ||
+      String(attrs.media_content_id || "").includes("/radio/")
+    );
     const isVideo = ["movie", "tvshow", "episode", "video", "channel"].includes(contentType);
     const isLiveTv =
       contentType === "channel" ||
@@ -2185,7 +2195,7 @@ class MediaQueueCard extends HTMLElement {
         : "";
 
     const artist = isRadio
-      ? "Internet Radio"
+      ? attrs.media_artist || "Live Radio"
       : isVideo
       ? [
           attrs.media_series_title,
@@ -2198,7 +2208,9 @@ class MediaQueueCard extends HTMLElement {
       : attrs.media_artist ||
         (isLoaded ? "Unknown Artist" : attrs.friendly_name || "Media Player");
 
-    const album = isRadio || isVideo ? "" : attrs.media_album_name || "";
+    const album = isVideo
+      ? ""
+      : attrs.media_album_name || (isRadio ? attrs.radio_station || "" : "");
     let artUrl =
       attrs.entity_picture_local ||
       attrs.entity_picture ||
