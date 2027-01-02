@@ -2203,6 +2203,33 @@ class MediaQueueCard extends HTMLElement {
             font-weight: 500;
             color: var(--secondary-text-color);
           }
+          .mq-header-actions {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+          }
+          .mq-jump-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            height: 28px;
+            padding: 0 10px;
+            border: none;
+            border-radius: 9999px;
+            background: color-mix(in srgb, var(--mq-accent, var(--primary-color)) 14%, transparent);
+            color: var(--mq-accent, var(--primary-color));
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: background 0.15s ease;
+          }
+          .mq-jump-btn:hover {
+            background: color-mix(in srgb, var(--mq-accent, var(--primary-color)) 24%, transparent);
+          }
           .mq-clear-btn {
             display: inline-flex;
             align-items: center;
@@ -2385,10 +2412,16 @@ class MediaQueueCard extends HTMLElement {
           <div class="mq-section">
             <div class="mq-header">
               <span class="mq-header-title">Up Next</span>
-              <button class="mq-clear-btn" type="button">
-                <ha-icon icon="mdi:notification-clear-all" style="--mdc-icon-size: 16px;"></ha-icon>
-                Clear
-              </button>
+              <div class="mq-header-actions">
+                <button class="mq-jump-btn" type="button" style="display: none;" title="Jump to currently playing track">
+                  <ha-icon icon="mdi:crosshairs-gps" style="--mdc-icon-size: 14px;"></ha-icon>
+                  Current
+                </button>
+                <button class="mq-clear-btn" type="button">
+                  <ha-icon icon="mdi:notification-clear-all" style="--mdc-icon-size: 16px;"></ha-icon>
+                  Clear
+                </button>
+              </div>
             </div>
             <div class="mq-error" style="display: none;"></div>
             <ha-sortable handle-selector=".mq-handle" rollback>
@@ -2430,10 +2463,26 @@ class MediaQueueCard extends HTMLElement {
       this._sectionEl = this.shadowRoot.querySelector(".mq-section");
       this._subEl = this.shadowRoot.querySelector(".mq-header-title");
       this._clearBtn = this.shadowRoot.querySelector(".mq-clear-btn");
+      this._jumpBtn = this.shadowRoot.querySelector(".mq-jump-btn");
+      
+      this._listEl.addEventListener(
+        "scroll",
+        () => this._updateJumpBtn(),
+        { passive: true }
+      );
       this._errorEl = this.shadowRoot.querySelector(".mq-error");
       this._listEl = this.shadowRoot.querySelector(".mq-list");
       this._footerEl = this.shadowRoot.querySelector(".mq-footer");
       this._saveBtn = this.shadowRoot.querySelector(".mq-save");
+
+      this._jumpBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const currentRow = this._listEl?.querySelector(".mq-row.current");
+        if (currentRow) {
+          currentRow.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      });
+
       this._cardEl.addEventListener("click", (e) => {
         const path = e.composedPath();
         if (
@@ -2679,6 +2728,25 @@ class MediaQueueCard extends HTMLElement {
     });
   }
 
+  _updateJumpBtn() {
+    if (!this._jumpBtn || !this._listEl) return;
+    if (this._stagedItems) {
+      this._jumpBtn.style.display = "none";
+      return;
+    }
+    const currentRow = this._listEl.querySelector(".mq-row.current");
+    if (!currentRow || this._listEl.scrollHeight <= this._listEl.clientHeight + 4) {
+      this._jumpBtn.style.display = "none";
+      return;
+    }
+    const viewTop = this._listEl.scrollTop;
+    const viewBottom = viewTop + this._listEl.clientHeight;
+    const rowTop = currentRow.offsetTop;
+    const rowBottom = rowTop + currentRow.offsetHeight;
+    const isOffscreen = rowBottom < viewTop + 8 || rowTop > viewBottom - 8;
+    this._jumpBtn.style.display = isOffscreen ? "inline-flex" : "none";
+  }
+
   _renderList(supportsQueue) {
     if (!this._sectionEl) return;
     this._sectionEl.style.display = supportsQueue ? "flex" : "none";
@@ -2781,6 +2849,7 @@ class MediaQueueCard extends HTMLElement {
         currentRow.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
     }
+    requestAnimationFrame(() => this._updateJumpBtn());
   }
 }
 
@@ -3241,6 +3310,11 @@ class MediaQueueCardEditor extends HTMLElement {
             line-height: 1.35;
             color: var(--secondary-text-color);
           }
+          .linked-list {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+          }
         </style>      
         <div class="main-editor">
         <ha-expansion-panel outlined>
@@ -3677,6 +3751,7 @@ class MediaQueueCardEditor extends HTMLElement {
         ma_token: this._config?.ma_token || "",
       };
     }
+
     const linkedPanel = this.shadowRoot.querySelector(".linked-panel");
     const linkedListEl = this.shadowRoot.querySelector(".linked-list");
     if (linkedPanel && linkedListEl) {
@@ -3684,6 +3759,26 @@ class MediaQueueCardEditor extends HTMLElement {
       const groups = Array.isArray(this._config?.linked_groups)
         ? this._config.linked_groups
         : [];
+
+      const formatGroupLabel = (grp, gIdx) => {
+        const list = Array.isArray(grp) ? grp.filter(Boolean) : [];
+        if (!list.length) return `New linked group`;
+        const names = [
+          ...new Set(
+            list.map(
+              (id) =>
+                (this._hass?.states?.[id]?.attributes?.friendly_name || id).trim()
+            )
+          ),
+        ];
+        const summary =
+          names.length === 1
+            ? names[0]
+            : names.length === 2
+            ? `${names[0]} ↔ ${names[1]}`
+            : `${names[0]} + ${names.length - 1} more`;
+        return `${summary} (${list.length} linked)`;
+      };
 
       const saveGroups = (nextGroups) => {
         const cleaned = nextGroups.filter((g) => Array.isArray(g));
@@ -3715,7 +3810,8 @@ class MediaQueueCardEditor extends HTMLElement {
               selector: { entity: { domain: "media_player", multiple: true } },
             },
           ];
-          form.computeLabel = () => `Linked Group ${gIdx + 1}`;
+          form.computeLabel = () =>
+            formatGroupLabel(this._config?.linked_groups?.[gIdx], gIdx);
           form.addEventListener("value-changed", (ev) => {
             ev.stopPropagation();
             const updated = [...(this._config?.linked_groups || [])];
@@ -3729,7 +3825,7 @@ class MediaQueueCardEditor extends HTMLElement {
           delBtn.type = "button";
           delBtn.className = "remove-btn";
           delBtn.title = "Remove group";
-          delBtn.style.marginTop = "14px";
+          delBtn.style.marginTop = "24px";
           delBtn.innerHTML = `<ha-icon icon="mdi:delete-outline" style="--mdc-icon-size: 18px;"></ha-icon>`;
           delBtn.addEventListener("click", () => {
             const updated = (this._config?.linked_groups || []).filter((_, i) => i !== gIdx);
@@ -3743,6 +3839,7 @@ class MediaQueueCardEditor extends HTMLElement {
         });
 
         const addBtn = document.createElement("ha-button");
+        addBtn.style.alignSelf = "flex-start";
         addBtn.textContent = "Add linked group";
         addBtn.addEventListener("click", () => {
           const updated = [...(this._config?.linked_groups || []), []];
@@ -3755,10 +3852,12 @@ class MediaQueueCardEditor extends HTMLElement {
         const form = this._linkedGroupForms?.[gIdx];
         if (form) {
           if (this._hass) form.hass = this._hass;
+          form.computeLabel = () => formatGroupLabel(grp, gIdx);
           form.data = { entities: Array.isArray(grp) ? grp : [] };
         }
       });
     }
+
     this._addFeatureForm.schema = [
       {
         name: "add_feature",
