@@ -917,15 +917,20 @@ class MediaQueueSearchFeature extends BaseMediaFeature {
       const sep = key.indexOf(":");
       const mediaType = sep !== -1 ? key.slice(0, sep) : "track";
       const mediaId = sep !== -1 ? key.slice(sep + 1) : key;
-      const rawLabel = String(r.label || "Unknown");
+      const rawLabel = String(r.label || "Unknown").replace(
+        /^\[(Album|Track|Playlist|Artist|Radio)\]\s*/i,
+        ""
+      );
       const parts = rawLabel.split(" — ");
+      const badge = this._formatTypeBadge(mediaType);
+      const sub = parts.slice(1).join(" — ");
       return {
         backend: "feishin",
         id: mediaId,
         mediaType,
         title: parts[0] || rawLabel,
-        subtitle: parts.slice(1).join(" — ") || this._formatTypeBadge(mediaType),
-        badge: this._formatTypeBadge(mediaType),
+        subtitle: sub && sub.toLowerCase() !== badge.toLowerCase() ? sub : "",
+        badge,
         art: r.image_url || r.imageUrl || r.art || null,
       };
     });
