@@ -2262,7 +2262,7 @@ class MediaQueueCard extends HTMLElement {
             color: var(--error-color, #ef5350);
             background: color-mix(in srgb, var(--error-color, #ef5350) 14%, transparent);
           }
-          ha-sortable { display: block; min-height: 0; }
+          ha-sortable { display: block; flex-shrink: 0; }
           .mq-list {
             display: flex;
             flex-direction: column;
@@ -2609,6 +2609,10 @@ class MediaQueueCard extends HTMLElement {
         this._artEl.style.display = "none";
         this._fallbackEl.style.display = "flex";
         this._artEl.src = artUrl;
+        if (this._artEl.complete && this._artEl.naturalWidth > 0) {
+          this._artEl.style.display = "block";
+          this._fallbackEl.style.display = "none";
+        }
         this._extractedAccent = null;
 
         if (useAlbumArt) {
@@ -2740,11 +2744,10 @@ class MediaQueueCard extends HTMLElement {
       this._jumpBtn.style.display = "none";
       return;
     }
-    const viewTop = this._listEl.scrollTop;
-    const viewBottom = viewTop + this._listEl.clientHeight;
-    const rowTop = currentRow.offsetTop;
-    const rowBottom = rowTop + currentRow.offsetHeight;
-    const isOffscreen = rowBottom < viewTop + 8 || rowTop > viewBottom - 8;
+    const listRect = this._listEl.getBoundingClientRect();
+    const rowRect = currentRow.getBoundingClientRect();
+    const isOffscreen =
+      rowRect.bottom < listRect.top + 8 || rowRect.top > listRect.bottom - 8;
     this._jumpBtn.style.display = isOffscreen ? "inline-flex" : "none";
   }
 
